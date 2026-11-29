@@ -1,0 +1,336 @@
+diff --git a/src/components/learning-portal.tsx b/src/components/learning-portal.tsx
+index 6f36926..17a7d3d 100644
+--- a/src/components/learning-portal.tsx
++++ b/src/components/learning-portal.tsx
+@@ -28,6 +28,7 @@ import {
+   KeyRound,
+   LayoutDashboard,
+   LoaderCircle,
++  Lock,
+   LogOut,
+   Mail,
+   Plus,
+@@ -941,6 +942,14 @@ function LoginScreen({
+   const [message, setMessage] = useState("");
+   const [requestSent, setRequestSent] = useState(false);
+   const [busy, setBusy] = useState(false);
++  const [showPassword, setShowPassword] = useState(false);
++
++  function switchMode() {
++    setNotice("");
++    setRequestSent(false);
++    setShowPassword(false);
++    setMode(mode === "sign-in" ? "recovery" : "sign-in");
++  }
+ 
+   async function submit(event: FormEvent<HTMLFormElement>) {
+     event.preventDefault();
+@@ -995,6 +1004,7 @@ function LoginScreen({
+                 <Check aria-hidden="true" /> Secure, personal student access
+               </span>
+             </div>
++            <p className="login-accreditation">QCTO NQF4 · New QCTO system</p>
+           </div>
+           <div className="login-card">
+             <div className="login-card-heading" key={`heading-${mode}`}>
+@@ -1045,18 +1055,35 @@ function LoginScreen({
+                 </div>
+                 {mode === "sign-in" ? (
+                   <>
+-                    <label htmlFor="login-password">Password</label>
+-                    <input
+-                      id="login-password"
+-                      className="portal-input"
+-                      type="password"
+-                      autoComplete="current-password"
+-                      autoCapitalize="none"
+-                      value={password}
+-                      onChange={(event) => setPassword(event.target.value)}
+-                      required
+-                      placeholder="Enter your password"
+-                    />
++                    <div className="login-label-row">
++                      <label htmlFor="login-password">Password</label>
++                      <button className="text-button login-forgot" type="button" onClick={switchMode}>
++                        Forgot password?
++                      </button>
++                    </div>
++                    <div className="input-with-icon has-toggle">
++                      <Lock aria-hidden="true" />
++                      <input
++                        id="login-password"
++                        type={showPassword ? "text" : "password"}
++                        autoComplete="current-password"
++                        autoCapitalize="none"
++                        spellCheck={false}
++                        value={password}
++                        onChange={(event) => setPassword(event.target.value)}
++                        required
++                        placeholder="Enter your password"
++                      />
++                      <button
++                        className="password-toggle"
++                        type="button"
++                        onClick={() => setShowPassword((visible) => !visible)}
++                        aria-label={showPassword ? "Hide password" : "Show password"}
++                        aria-pressed={showPassword}
++                      >
++                        {showPassword ? <EyeOff aria-hidden="true" /> : <Eye aria-hidden="true" />}
++                      </button>
++                    </div>
+                   </>
+                 ) : (
+                   <>
+@@ -1074,28 +1101,28 @@ function LoginScreen({
+                   </>
+                 )}
+                 {notice && (
+-                  <p className="inline-error" role="status">
++                  <p className="inline-error" role="alert">
+                     {notice}
+                   </p>
+                 )}
+                 <button className="brand-button login-submit" type="submit" disabled={busy}>
+                   {busy ? <LoaderCircle className="spin" aria-hidden="true" /> : null}
+-                  {mode === "sign-in" ? "Sign in securely" : "Send reset request"}
++                  {busy
++                    ? mode === "sign-in"
++                      ? "Signing in…"
++                      : "Sending…"
++                    : mode === "sign-in"
++                      ? "Sign in securely"
++                      : "Send reset request"}
+                   {!busy && <ArrowRight aria-hidden="true" />}
+                 </button>
+               </form>
+             )}
+-            <button
+-              className="text-button recovery-link"
+-              type="button"
+-              onClick={() => {
+-                setNotice("");
+-                setRequestSent(false);
+-                setMode(mode === "sign-in" ? "recovery" : "sign-in");
+-              }}
+-            >
+-              {mode === "sign-in" ? "Forgot your password?" : "Back to sign in"}
+-            </button>
++            {mode === "recovery" && (
++              <button className="text-button recovery-link" type="button" onClick={switchMode}>
++                Back to sign in
++              </button>
++            )}
+             <p className="privacy-note">
+               <ShieldCheck aria-hidden="true" /> Your course access is private and protected.
+             </p>
+diff --git a/src/styles.css b/src/styles.css
+index 3fccd82..52f63c9 100644
+--- a/src/styles.css
++++ b/src/styles.css
+@@ -8258,3 +8258,206 @@ html {
+     padding-bottom: calc(13px + env(safe-area-inset-bottom));
+   }
+ }
++
++/* ───────── Login screen refresh ───────── */
++:root {
++  --login-accent: var(--brand-orange);
++  --login-accent-ink: oklch(0.52 0.13 62); /* orange dark enough for text on light backgrounds */
++}
++
++/* Hero fills the viewport; the help strip sits at the bottom instead of leaving dead space */
++.portal-main:has(.login-hero) {
++  display: flex;
++  flex-direction: column;
++  padding-bottom: 0;
++}
++.portal-shell:has(.login-hero) .portal-footer {
++  margin-top: 0;
++}
++.login-hero {
++  display: flex;
++  flex: 1 0 auto;
++  align-items: center;
++  overflow: hidden;
++}
++.login-hero-inner {
++  width: min(1180px, calc(100% - 48px));
++  margin-inline: auto;
++}
++
++/* Headline: readable tracking, three clean lines */
++.login-hero .login-story h1 {
++  font-size: clamp(2.6rem, 5.2vw, 4.5rem);
++  line-height: 1.06;
++  letter-spacing: -0.025em;
++}
++.login-hero .login-story h1 em {
++  display: block;
++}
++.login-accreditation {
++  display: inline-block;
++  margin: 26px 0 0 !important;
++  padding: 6px 12px;
++  border: 1px solid oklch(0.747 0.155 72 / 45%);
++  border-radius: 99px;
++  color: var(--brand-orange) !important;
++  font-size: 0.72rem !important;
++  font-weight: 700;
++  letter-spacing: 0.08em;
++  text-transform: uppercase;
++}
++.login-trust-points span {
++  font-size: 0.9rem;
++}
++
++/* One accent colour: orange (and charcoal). No stray red/cyan. */
++.portal-shell:has(.login-hero) .brand-lockup span {
++  color: var(--login-accent-ink);
++}
++.login-card .text-button,
++.login-help > a {
++  color: var(--login-accent-ink);
++}
++.login-card .text-button:hover,
++.login-help > a:hover {
++  color: var(--brand-charcoal);
++  text-decoration: underline;
++}
++.login-help > div > svg {
++  background: oklch(0.96 0.04 72);
++  color: var(--login-accent-ink);
++}
++
++/* Orange wedge becomes a deliberate accent rule along the bottom edge */
++.login-hero .hero-stripe {
++  right: 0;
++  bottom: 0;
++  width: min(460px, 42%);
++  height: 8px;
++}
++
++/* Form */
++.login-card label {
++  color: oklch(0.28 0.01 255);
++  font-size: 0.8rem;
++  font-weight: 700;
++}
++.login-card ::placeholder {
++  color: oklch(0.5 0.01 255);
++  opacity: 1;
++}
++.login-card .input-with-icon input:focus,
++.login-card .portal-input:focus {
++  border-color: var(--login-accent);
++  box-shadow: 0 0 0 3px oklch(0.747 0.155 72 / 28%);
++}
++.login-card :is(button, a):focus-visible {
++  outline: 3px solid oklch(0.747 0.155 72 / 70%);
++  outline-offset: 2px;
++}
++.login-label-row {
++  display: flex;
++  align-items: baseline;
++  justify-content: space-between;
++  gap: 12px;
++  margin-top: 9px;
++}
++.login-label-row label {
++  margin-top: 0;
++}
++.login-forgot {
++  font-size: 0.78rem !important;
++}
++.input-with-icon.has-toggle input {
++  padding-right: 48px;
++}
++.password-toggle {
++  position: absolute;
++  top: 50%;
++  right: 6px;
++  display: grid;
++  width: 40px;
++  height: 40px;
++  place-items: center;
++  border: 0;
++  border-radius: 10px;
++  background: transparent;
++  color: oklch(0.45 0 0);
++  cursor: pointer;
++  transform: translateY(-50%);
++}
++.password-toggle:hover {
++  background: oklch(0.95 0 0);
++  color: var(--brand-charcoal);
++}
++.password-toggle svg {
++  position: static;
++  width: 19px;
++  height: 19px;
++  transform: none;
++  color: inherit;
++}
++.login-card .inline-error {
++  margin: 4px 0 0;
++  padding: 10px 12px;
++  border: 1px solid oklch(0.85 0.07 27);
++  border-radius: 10px;
++  background: oklch(0.97 0.02 27);
++  color: oklch(0.42 0.16 27);
++  font-size: 0.82rem;
++  font-weight: 600;
++}
++.login-submit:disabled {
++  cursor: progress;
++  opacity: 0.85;
++}
++
++/* Register: secondary (outlined) so it doesn't compete with Sign in */
++.login-registration-callout strong {
++  font-size: 0.85rem;
++}
++.login-registration-callout span {
++  color: oklch(0.42 0 0);
++  font-size: 0.76rem;
++}
++.login-registration-callout .registration-link {
++  border: 1.5px solid var(--login-accent);
++  background: transparent;
++  color: var(--brand-charcoal);
++  font-size: 0.78rem;
++}
++.login-registration-callout .registration-link:hover {
++  background: var(--login-accent);
++  color: var(--brand-charcoal);
++}
++.login-card .privacy-note {
++  color: oklch(0.42 0 0);
++  font-size: 0.76rem;
++}
++
++/* Help strip */
++.login-help {
++  margin-top: 0;
++}
++.login-help strong {
++  font-size: 0.9rem;
++}
++.login-help span {
++  color: oklch(0.4 0 0);
++  font-size: 0.8rem;
++}
++
++@media (max-width: 720px) {
++  .login-hero {
++    display: block;
++  }
++  .login-hero .login-story h1 {
++    font-size: clamp(2.3rem, 10vw, 3.2rem);
++  }
++}
++
++@media (prefers-reduced-motion: reduce) {
++  .login-card * {
++    transition: none !important;
++  }
++}

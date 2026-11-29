@@ -28,6 +28,7 @@ import {
   KeyRound,
   LayoutDashboard,
   LoaderCircle,
+  Lock,
   LogOut,
   Mail,
   Plus,
@@ -941,6 +942,14 @@ function LoginScreen({
   const [message, setMessage] = useState("");
   const [requestSent, setRequestSent] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
+
+  function switchMode() {
+    setNotice("");
+    setRequestSent(false);
+    setShowPassword(false);
+    setMode(mode === "sign-in" ? "recovery" : "sign-in");
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -995,6 +1004,7 @@ function LoginScreen({
                 <Check aria-hidden="true" /> Secure, personal student access
               </span>
             </div>
+            <p className="login-accreditation">QCTO NQF4 · New QCTO system</p>
           </div>
           <div className="login-card">
             <div className="login-card-heading" key={`heading-${mode}`}>
@@ -1045,18 +1055,35 @@ function LoginScreen({
                 </div>
                 {mode === "sign-in" ? (
                   <>
-                    <label htmlFor="login-password">Password</label>
-                    <input
-                      id="login-password"
-                      className="portal-input"
-                      type="password"
-                      autoComplete="current-password"
-                      autoCapitalize="none"
-                      value={password}
-                      onChange={(event) => setPassword(event.target.value)}
-                      required
-                      placeholder="Enter your password"
-                    />
+                    <div className="login-label-row">
+                      <label htmlFor="login-password">Password</label>
+                      <button className="text-button login-forgot" type="button" onClick={switchMode}>
+                        Forgot password?
+                      </button>
+                    </div>
+                    <div className="input-with-icon has-toggle">
+                      <Lock aria-hidden="true" />
+                      <input
+                        id="login-password"
+                        type={showPassword ? "text" : "password"}
+                        autoComplete="current-password"
+                        autoCapitalize="none"
+                        spellCheck={false}
+                        value={password}
+                        onChange={(event) => setPassword(event.target.value)}
+                        required
+                        placeholder="Enter your password"
+                      />
+                      <button
+                        className="password-toggle"
+                        type="button"
+                        onClick={() => setShowPassword((visible) => !visible)}
+                        aria-label={showPassword ? "Hide password" : "Show password"}
+                        aria-pressed={showPassword}
+                      >
+                        {showPassword ? <EyeOff aria-hidden="true" /> : <Eye aria-hidden="true" />}
+                      </button>
+                    </div>
                   </>
                 ) : (
                   <>
@@ -1074,28 +1101,28 @@ function LoginScreen({
                   </>
                 )}
                 {notice && (
-                  <p className="inline-error" role="status">
+                  <p className="inline-error" role="alert">
                     {notice}
                   </p>
                 )}
                 <button className="brand-button login-submit" type="submit" disabled={busy}>
                   {busy ? <LoaderCircle className="spin" aria-hidden="true" /> : null}
-                  {mode === "sign-in" ? "Sign in securely" : "Send reset request"}
+                  {busy
+                    ? mode === "sign-in"
+                      ? "Signing in…"
+                      : "Sending…"
+                    : mode === "sign-in"
+                      ? "Sign in securely"
+                      : "Send reset request"}
                   {!busy && <ArrowRight aria-hidden="true" />}
                 </button>
               </form>
             )}
-            <button
-              className="text-button recovery-link"
-              type="button"
-              onClick={() => {
-                setNotice("");
-                setRequestSent(false);
-                setMode(mode === "sign-in" ? "recovery" : "sign-in");
-              }}
-            >
-              {mode === "sign-in" ? "Forgot your password?" : "Back to sign in"}
-            </button>
+            {mode === "recovery" && (
+              <button className="text-button recovery-link" type="button" onClick={switchMode}>
+                Back to sign in
+              </button>
+            )}
             <p className="privacy-note">
               <ShieldCheck aria-hidden="true" /> Your course access is private and protected.
             </p>
