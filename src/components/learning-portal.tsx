@@ -987,7 +987,7 @@ function LoginScreen({
             <h1>
               Learn with purpose.
               <br />
-              Move forward <em>confidently.</em>
+              Move forward with <em>confidence.</em>
             </h1>
             <p>
               Access your course, continue your learning, and keep everything you need in one secure
