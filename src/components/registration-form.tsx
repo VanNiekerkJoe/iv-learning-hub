@@ -1,5 +1,4 @@
 import {
-  memo,
   useCallback,
   useEffect,
   useRef,
@@ -15,6 +14,8 @@ import {
   Copy,
   FileText,
   GraduationCap,
+  Info,
+  Landmark,
   LoaderCircle,
   Lock,
   Phone,
@@ -26,20 +27,32 @@ import {
 
 import { supabase } from "@/integrations/supabase/client";
 import {
+  beginPaymentProofUpload,
   beginStudentRegistration,
+  completePaymentProofUpload,
   completeStudentRegistration,
+  findRegistrationForPayment,
   type StudentRegistrationInput,
 } from "@/lib/portal.functions";
-import { isValidSouthAfricanId } from "@/lib/learning-domain";
+import { isValidSouthAfricanId, registrationReference } from "@/lib/learning-domain";
+import { BANK_DETAILS, hasBankDetails, PAYMENT_PLAN_AMOUNTS } from "@/lib/bank-details";
 
 type StepId = "personal" | "education" | "documents" | "payment";
-type DocumentKey = "identity" | "education" | "payment";
+type DocumentKey = "identity" | "education";
+type PaymentPlan = "once_off" | "monthly";
+type PaymentSession = {
+  registrationId: string;
+  submissionToken: string;
+  email: string;
+  plan: PaymentPlan;
+  proofUploaded: boolean;
+};
 type Files = Record<DocumentKey, File | null>;
 
 const STEPS: { id: StepId; title: string; summary: string }[] = [
   { id: "personal", title: "About you", summary: "Personal details" },
   { id: "education", title: "Study & work", summary: "Education and employment" },
-  { id: "documents", title: "Documents", summary: "Three uploads" },
+  { id: "documents", title: "Documents", summary: "Two uploads" },
   { id: "payment", title: "Plan & sign", summary: "Payment and declaration" },
 ];
 
@@ -54,12 +67,58 @@ const DOCUMENTS: { key: DocumentKey; label: string; hint: string }[] = [
     label: "Matric certificate or affidavit",
     hint: "Your Grade 12 certificate, or a signed affidavit if you don’t have it yet.",
   },
-  {
-    key: "payment",
-    label: "Proof of payment",
-    hint: "A receipt, transfer confirmation or payment slip.",
-  },
 ];
+
+const PAYMENT_PROOF = {
+  label: "Proof of payment",
+  hint: "A receipt, transfer confirmation or payment slip.",
+};
+const PAYMENT_STORAGE_KEY = "iv-registration-payment.v1";
+
+function readSavedPayment(): PaymentSession | null {
+  try {
+    const raw = window.localStorage.getItem(PAYMENT_STORAGE_KEY);
+    if (!raw) return null;
+    const saved = JSON.parse(raw) as Partial<PaymentSession>;
+    if (
+      typeof saved.registrationId !== "string" ||
+      typeof saved.submissionToken !== "string" ||
+      typeof saved.email !== "string" ||
+      (saved.plan !== "once_off" && saved.plan !== "monthly")
+    ) {
+      return null;
+    }
+    return {
+      registrationId: saved.registrationId,
+      submissionToken: saved.submissionToken,
+      email: saved.email,
+      plan: saved.plan,
+      proofUploaded: Boolean(saved.proofUploaded),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function savePayment(session: PaymentSession | null) {
+  try {
+    if (session) window.localStorage.setItem(PAYMENT_STORAGE_KEY, JSON.stringify(session));
+    else window.localStorage.removeItem(PAYMENT_STORAGE_KEY);
+  } catch {
+    // Private browsing can block storage; the student can still return with their reference.
+  }
+}
+
+function fileProblem(file: File) {
+  const extensionOk = /\.(pdf|jpe?g|png)$/i.test(file.name);
+  if (!ACCEPTED_TYPES.includes(file.type) || !extensionOk) {
+    return "Please choose a PDF, JPG or PNG file.";
+  }
+  if (file.size > MAX_FILE_SIZE) {
+    return `That file is ${formatSize(file.size)}. The limit is 10 MB.`;
+  }
+  return "";
+}
 
 const PROVINCES = [
   "Eastern Cape",
@@ -72,13 +131,6 @@ const PROVINCES = [
   "North West",
   "Western Cape",
   "Outside South Africa",
-];
-
-const GENDERS = ["Male", "Female"];
-const ETHNICITIES = ["African", "Coloured", "Indian", "White"];
-const GRADE12_OPTIONS = [
-  { value: "yes", label: "Yes, I passed Grade 12" },
-  { value: "no", label: "No" },
 ];
 
 const LANGUAGES = [
@@ -122,7 +174,7 @@ function formatSize(bytes: number) {
 }
 
 function stepIsComplete(form: HTMLFormElement, id: StepId, files: Files) {
-  if (id === "documents") return Boolean(files.identity && files.education && files.payment);
+  if (id === "documents") return Boolean(files.identity && files.education);
   const section = form.querySelector<HTMLElement>(`[data-step="${id}"]`);
   if (!section) return false;
   return Array.from(
@@ -195,7 +247,7 @@ function Field({
   );
 }
 
-const SelectField = memo(function SelectField({
+function SelectField({
   label,
   name,
   options,
@@ -214,18 +266,26 @@ const SelectField = memo(function SelectField({
   wide?: boolean;
   placeholder?: string;
 }) {
-  // Errors only appear after a submit attempt (onInvalid) and clear as soon as a value is picked.
-  // There is deliberately no onBlur validation: opening a native dropdown blurs the select, and
-  // re-rendering a controlled <select> while its popup is open discards the user's selection.
-  const [submitError, setSubmitError] = useState("");
+  const [message, setMessage] = useState("");
   const ref = useRef<HTMLSelectElement>(null);
   const id = `reg-${name}`;
-  const message = customError || submitError;
 
-  // Keeps form.checkValidity() failing while a custom rule (e.g. Grade 12 = No) is broken.
   useEffect(() => {
-    ref.current?.setCustomValidity(customError);
+    const element = ref.current;
+    if (!element) return;
+    element.setCustomValidity(customError);
+    setMessage((previous) =>
+      customError
+        ? customError
+        : previous && !element.validity.valid
+          ? describeProblem(element, undefined)
+          : "",
+    );
   }, [customError]);
+
+  function check(element: HTMLSelectElement) {
+    setMessage(describeProblem(element, undefined));
+  }
 
   return (
     <div className={`reg-field${wide ? " wide" : ""}${message ? " invalid" : ""}`}>
@@ -239,12 +299,11 @@ const SelectField = memo(function SelectField({
         aria-invalid={Boolean(message)}
         aria-describedby={message ? `${id}-error` : undefined}
         onChange={(event) => {
-          setSubmitError("");
           onChange(event.target.value);
+          if (message) check(event.currentTarget);
         }}
-        onInvalid={(event) =>
-          setSubmitError(event.currentTarget.validity.valueMissing ? "This is required." : "")
-        }
+        onBlur={(event) => check(event.currentTarget)}
+        onInvalid={(event) => check(event.currentTarget)}
       >
         <option value="">{placeholder}</option>
         {options.map((option) => {
@@ -263,7 +322,7 @@ const SelectField = memo(function SelectField({
       )}
     </div>
   );
-});
+}
 
 function ChoiceGroup<T extends string>({
   legend,
@@ -415,74 +474,344 @@ function UploadCard({
   );
 }
 
-function SuccessScreen({ reference, email }: { reference: string; email: string }) {
+function CopyButton({ value, label }: { value: string; label: string }) {
   const [copied, setCopied] = useState(false);
-
   async function copy() {
     try {
-      await navigator.clipboard.writeText(`REG-${reference}`);
+      await navigator.clipboard.writeText(value);
       setCopied(true);
       window.setTimeout(() => setCopied(false), 2500);
     } catch {
       setCopied(false);
     }
   }
+  return (
+    <button
+      className="outline-button"
+      type="button"
+      aria-label={`Copy ${label}`}
+      onClick={() => void copy()}
+    >
+      {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
+      {copied ? "Copied" : "Copy"}
+    </button>
+  );
+}
+
+function PaymentScreen({
+  session,
+  onSession,
+}: {
+  session: PaymentSession;
+  onSession: (session: PaymentSession) => void;
+}) {
+  const reference = session.registrationId ? registrationReference(session.registrationId) : "";
+  const plan = PAYMENT_PLAN_AMOUNTS[session.plan];
+  const [file, setFile] = useState<File | null>(null);
+  const [problem, setProblem] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [replacing, setReplacing] = useState(false);
+  const bankRows = (
+    [
+      ["Account name", BANK_DETAILS.accountName],
+      ["Bank", BANK_DETAILS.bank],
+      ["Account number", BANK_DETAILS.accountNumber],
+      ["Account type", BANK_DETAILS.accountType],
+      ["Branch code", BANK_DETAILS.branchCode],
+    ] as [string, string][]
+  ).filter(([, value]) => value.trim());
+
+  function choose(next: File | null) {
+    setProblem(next ? fileProblem(next) : "");
+    setFile(next && !fileProblem(next) ? next : null);
+  }
+
+  async function sendProof() {
+    if (!file) {
+      setProblem("Please add your proof of payment first.");
+      return;
+    }
+    setBusy(true);
+    setProblem("");
+    try {
+      const credentials = {
+        registrationId: session.registrationId,
+        submissionToken: session.submissionToken,
+      };
+      const upload = await beginPaymentProofUpload({
+        data: { ...credentials, document: { name: file.name, type: file.type, size: file.size } },
+      });
+      const { error: uploadError } = await supabase.storage
+        .from("student-registration-documents")
+        .uploadToSignedUrl(upload.path, upload.token, file, {
+          contentType: file.type,
+          upsert: true,
+        });
+      if (uploadError) {
+        throw new Error(
+          "Your file could not be uploaded securely. Please check your connection and try again.",
+        );
+      }
+      await completePaymentProofUpload({ data: { ...credentials, fileName: file.name } });
+      const next = { ...session, proofUploaded: true };
+      savePayment(next);
+      onSession(next);
+      setFile(null);
+      setReplacing(false);
+    } catch (caught) {
+      setProblem(messageFrom(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!session.registrationId) {
+    return (
+      <section className="reg-success" role="status" aria-labelledby="reg-success-title">
+        <span className="reg-success-icon">
+          <Check aria-hidden="true" />
+        </span>
+        <p className="eyebrow">APPLICATION SUBMITTED</p>
+        <h1 id="reg-success-title">Thank you — we’ve got your application</h1>
+        <p className="reg-success-lead">
+          We’ll contact you on <strong>{session.email}</strong>.
+        </p>
+        <a className="brand-button" href="/">
+          Return to sign in <ArrowRight aria-hidden="true" />
+        </a>
+      </section>
+    );
+  }
 
   return (
-    <section className="reg-success" role="status" aria-labelledby="reg-success-title">
+    <section className="reg-success reg-payment" aria-labelledby="reg-success-title">
       <span className="reg-success-icon">
         <Check aria-hidden="true" />
       </span>
-      <p className="eyebrow">APPLICATION SUBMITTED</p>
-      <h1 id="reg-success-title">Thank you — we’ve got your application</h1>
+      <p className="eyebrow">STEP 2 OF 2 · PAYMENT</p>
+      <h1 id="reg-success-title">You’re registered — now pay and send us your proof</h1>
       <p className="reg-success-lead">
-        Your documents are private and will only be reviewed by an IV Consulting administrator.
-        {email ? (
-          <>
-            {" "}
-            We’ll contact you on <strong>{email}</strong>.
-          </>
-        ) : null}
+        Your application is saved. It will only be reviewed once your payment has been made and your
+        proof of payment is uploaded below.
       </p>
-      {reference && (
-        <div className="reg-reference">
-          <div>
-            <span>Your reference</span>
-            <strong>REG-{reference}</strong>
-          </div>
-          <button className="outline-button" type="button" onClick={() => void copy()}>
-            {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
-            {copied ? "Copied" : "Copy"}
-          </button>
+
+      <div className="reg-reference reg-reference-large">
+        <div>
+          <span>Your payment reference</span>
+          <strong>{reference}</strong>
         </div>
-      )}
+        <CopyButton value={reference} label="payment reference" />
+      </div>
+      <p className="reg-reference-warning" role="note">
+        <Info aria-hidden="true" />
+        <span>
+          <strong>Use this reference when you pay.</strong> Type <b>{reference}</b> in the
+          “reference” (or “beneficiary reference”) box of your bank transfer or deposit slip, so we
+          can see the payment is yours. Payments without it may be delayed.
+        </span>
+      </p>
+
+      <div className="reg-bank">
+        <header>
+          <Landmark aria-hidden="true" />
+          <div>
+            <h2>Banking details</h2>
+            <p>
+              Amount due: <strong>{plan.amount}</strong> — {plan.note}
+            </p>
+          </div>
+        </header>
+        {hasBankDetails() ? (
+          <dl>
+            {bankRows.map(([label, value]) => (
+              <div key={label}>
+                <dt>{label}</dt>
+                <dd>{value}</dd>
+              </div>
+            ))}
+            <div className="reg-bank-reference">
+              <dt>Payment reference</dt>
+              <dd>{reference}</dd>
+            </div>
+          </dl>
+        ) : (
+          <p className="reg-bank-fallback">
+            Our banking details will be shared with you by IV Consulting. Please call +27 (0)10 001
+            7324 or email inyapavhusiku@gmail.com and quote <b>{reference}</b>.
+          </p>
+        )}
+      </div>
+
+      <div className="reg-proof">
+        <h2>Upload your proof of payment</h2>
+        {session.proofUploaded && !replacing ? (
+          <div className="reg-proof-received" role="status">
+            <Check aria-hidden="true" />
+            <div>
+              <strong>Proof of payment received</strong>
+              <span>
+                Thank you. We’ll match it to <b>{reference}</b> and review your application.
+              </span>
+            </div>
+            <button className="outline-button" type="button" onClick={() => setReplacing(true)}>
+              <RefreshCw aria-hidden="true" /> Replace
+            </button>
+          </div>
+        ) : (
+          <>
+            <p>
+              Paid already? Add the receipt or transfer confirmation here. You can also come back
+              later.
+            </p>
+            <UploadCard
+              id="upload-payment"
+              label={PAYMENT_PROOF.label}
+              hint={PAYMENT_PROOF.hint}
+              file={file}
+              problem={problem}
+              onSelect={choose}
+            />
+            <div className="reg-proof-actions">
+              <button
+                className="brand-button"
+                type="button"
+                disabled={busy || !file}
+                onClick={() => void sendProof()}
+              >
+                {busy ? (
+                  <LoaderCircle className="spin" aria-hidden="true" />
+                ) : (
+                  <Upload aria-hidden="true" />
+                )}
+                {busy ? "Uploading…" : "Send proof of payment"}
+              </button>
+              {replacing && (
+                <button className="text-button" type="button" onClick={() => setReplacing(false)}>
+                  Cancel
+                </button>
+              )}
+            </div>
+            <p className="reg-return-note">
+              <Clock3 aria-hidden="true" /> Not paid yet? This page is saved on this device. You can
+              return to <b>/register</b> later, or use “Already registered?” with your reference and
+              email on another device.
+            </p>
+          </>
+        )}
+      </div>
+
       <ol className="reg-next-steps">
         <li>
           <b>1</b>
           <div>
-            <strong>We review your application</strong>
-            <span>An administrator checks your details and documents.</span>
+            <strong>Pay using your reference</strong>
+            <span>Make the payment and upload your proof of payment above.</span>
           </div>
         </li>
         <li>
           <b>2</b>
           <div>
-            <strong>You receive your login details</strong>
-            <span>Your student ID, sign-in link and a temporary password.</span>
+            <strong>We check your payment and documents</strong>
+            <span>
+              An administrator matches your payment to {reference} and reviews your application.
+            </span>
           </div>
         </li>
         <li>
           <b>3</b>
           <div>
-            <strong>You sign in and choose your own password</strong>
-            <span>You’ll be asked to do this the first time you sign in.</span>
+            <strong>You receive your login details</strong>
+            <span>
+              We’ll contact you on {session.email}. You’ll choose your own password at first
+              sign-in.
+            </span>
           </div>
         </li>
       </ol>
-      <p className="reg-success-note">Keep your reference handy in case you need to contact us.</p>
-      <a className="brand-button" href="/">
+      <a className="brand-button" href="/" onClick={() => savePayment(null)}>
         Return to sign in <ArrowRight aria-hidden="true" />
       </a>
+    </section>
+  );
+}
+
+function PaymentLookup({ onFound }: { onFound: (session: PaymentSession) => void }) {
+  const [open, setOpen] = useState(false);
+  const [reference, setReference] = useState("");
+  const [email, setEmail] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      const found = await findRegistrationForPayment({ data: { reference, email } });
+      const session: PaymentSession = {
+        registrationId: found.registrationId,
+        submissionToken: found.submissionToken,
+        email: found.email,
+        plan: found.paymentPlan,
+        proofUploaded: found.proofUploaded,
+      };
+      savePayment(session);
+      onFound(session);
+    } catch (caught) {
+      setError(messageFrom(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="reg-lookup">
+      <p className="eyebrow">ALREADY REGISTERED?</p>
+      <h2>Pay or upload proof</h2>
+      {!open ? (
+        <>
+          <p>Registered already? See your banking details and upload your proof of payment.</p>
+          <button className="outline-button" type="button" onClick={() => setOpen(true)}>
+            <Upload aria-hidden="true" /> Upload proof of payment
+          </button>
+        </>
+      ) : (
+        <form onSubmit={(event) => void submit(event)} noValidate>
+          <div className="reg-field">
+            <label htmlFor="lookup-reference">Reference number</label>
+            <input
+              id="lookup-reference"
+              value={reference}
+              onChange={(event) => setReference(event.target.value)}
+              placeholder="REG-1A2B3C4D"
+              autoCapitalize="characters"
+              autoComplete="off"
+              spellCheck={false}
+            />
+          </div>
+          <div className="reg-field">
+            <label htmlFor="lookup-email">Email you registered with</label>
+            <input
+              id="lookup-email"
+              type="email"
+              value={email}
+              onChange={(event) => setEmail(event.target.value)}
+              autoComplete="email"
+              autoCapitalize="none"
+              spellCheck={false}
+            />
+          </div>
+          {error && (
+            <small className="reg-error" role="alert">
+              {error}
+            </small>
+          )}
+          <button className="brand-button" type="submit" disabled={busy || !reference || !email}>
+            {busy ? <LoaderCircle className="spin" aria-hidden="true" /> : null}
+            Continue
+          </button>
+        </form>
+      )}
     </section>
   );
 }
@@ -494,7 +823,7 @@ export function RegistrationExperience() {
   const [progress, setProgress] = useState(0);
   const [statusText, setStatusText] = useState("");
   const [error, setError] = useState("");
-  const [done, setDone] = useState<{ reference: string; email: string } | null>(null);
+  const [done, setDone] = useState<PaymentSession | null>(null);
   const [identityType, setIdentityType] = useState<"south-african" | "passport">("south-african");
   const [gender, setGender] = useState("");
   const [ethnicity, setEthnicity] = useState("");
@@ -502,12 +831,11 @@ export function RegistrationExperience() {
   const [homeLanguage, setHomeLanguage] = useState("English");
   const [passedGrade12, setPassedGrade12] = useState("");
   const [employed, setEmployed] = useState<"no" | "yes">("no");
-  const [plan, setPlan] = useState<"once_off" | "monthly">("once_off");
-  const [files, setFiles] = useState<Files>({ identity: null, education: null, payment: null });
+  const [plan, setPlan] = useState<PaymentPlan>("once_off");
+  const [files, setFiles] = useState<Files>({ identity: null, education: null });
   const [fileProblems, setFileProblems] = useState<Record<DocumentKey, string>>({
     identity: "",
     education: "",
-    payment: "",
   });
   const [complete, setComplete] = useState<Record<StepId, boolean>>({
     personal: false,
@@ -516,6 +844,12 @@ export function RegistrationExperience() {
     payment: false,
   });
   const [current, setCurrent] = useState<StepId>("personal");
+
+  // A student who registered but hasn't uploaded proof of payment yet picks up where they left off.
+  useEffect(() => {
+    const saved = readSavedPayment();
+    if (saved) setDone(saved);
+  }, []);
 
   const refreshSteps = useCallback(() => {
     const form = formRef.current;
@@ -641,7 +975,6 @@ export function RegistrationExperience() {
       const documentInput = (file: File) => ({ name: file.name, type: file.type, size: file.size });
       const identity = files.identity as File;
       const education = files.education as File;
-      const payment = files.payment as File;
       const input: StudentRegistrationInput = {
         fullNames: text("fullNames"),
         surname: text("surname"),
@@ -667,24 +1000,28 @@ export function RegistrationExperience() {
         documents: {
           identity: documentInput(identity),
           education: documentInput(education),
-          payment: documentInput(payment),
         },
         website: text("website"),
       };
       const started = await beginStudentRegistration({ data: input });
       if (started.ignored) {
         submitted.current = true;
-        setDone({ reference: "", email: input.email });
+        setDone({
+          registrationId: "",
+          submissionToken: "",
+          email: input.email,
+          plan,
+          proofUploaded: false,
+        });
         return;
       }
       setProgress(20);
       const uploads: [File, (typeof started.uploads)[keyof typeof started.uploads]][] = [
         [identity, started.uploads.identity],
         [education, started.uploads.education],
-        [payment, started.uploads.payment],
       ];
       for (const [index, [file, upload]] of uploads.entries()) {
-        setStatusText(`Uploading document ${index + 1} of 3…`);
+        setStatusText(`Uploading document ${index + 1} of 2…`);
         const { error: uploadError } = await supabase.storage
           .from("student-registration-documents")
           .uploadToSignedUrl(upload.path, upload.token, file, { contentType: file.type });
@@ -693,7 +1030,7 @@ export function RegistrationExperience() {
             `${file.name} could not be uploaded securely. Please check your connection and submit again.`,
           );
         }
-        setProgress(20 + Math.round(((index + 1) / 3) * 70));
+        setProgress(20 + Math.round(((index + 1) / 2) * 70));
       }
       setStatusText("Finishing up…");
       await completeStudentRegistration({
@@ -701,7 +1038,16 @@ export function RegistrationExperience() {
       });
       submitted.current = true;
       setProgress(100);
-      setDone({ reference: started.registrationId.slice(0, 8).toUpperCase(), email: input.email });
+      const session: PaymentSession = {
+        registrationId: started.registrationId,
+        // Kept so the student can add proof of payment on the next screen, and later if needed.
+        submissionToken: started.submissionToken,
+        email: input.email,
+        plan,
+        proofUploaded: false,
+      };
+      savePayment(session);
+      setDone(session);
       window.scrollTo({ top: 0, behavior: "smooth" });
     } catch (caught) {
       setError(messageFrom(caught));
@@ -712,7 +1058,7 @@ export function RegistrationExperience() {
     }
   }
 
-  if (done) return <SuccessScreen reference={done.reference} email={done.email} />;
+  if (done) return <PaymentScreen session={done} onSession={setDone} />;
 
   const completedCount = STEPS.filter((step) => complete[step.id]).length;
   const grade12Problem =
@@ -727,8 +1073,9 @@ export function RegistrationExperience() {
           <p className="eyebrow">QCTO NQF4 · NEW QCTO SYSTEM</p>
           <h1>Student registration</h1>
           <p>
-            Complete four short sections and upload three documents. Our administration team will
-            review your application and send your login details.
+            Complete four short sections and upload two documents. You’ll get our banking details
+            and your payment reference as soon as you submit. Our administration team reviews your
+            application once your payment is in.
           </p>
           <div className="reg-hero-meta">
             <span>
@@ -855,14 +1202,14 @@ export function RegistrationExperience() {
                 <SelectField
                   label="Gender"
                   name="gender"
-                  options={GENDERS}
+                  options={["Male", "Female"]}
                   value={gender}
                   onChange={setGender}
                 />
                 <SelectField
                   label="Ethnicity"
                   name="ethnicity"
-                  options={ETHNICITIES}
+                  options={["African", "Coloured", "Indian", "White"]}
                   value={ethnicity}
                   onChange={setEthnicity}
                 />
@@ -911,7 +1258,10 @@ export function RegistrationExperience() {
                 <SelectField
                   label="Did you pass Grade 12?"
                   name="passedGrade12"
-                  options={GRADE12_OPTIONS}
+                  options={[
+                    { value: "yes", label: "Yes, I passed Grade 12" },
+                    { value: "no", label: "No" },
+                  ]}
                   value={passedGrade12}
                   onChange={setPassedGrade12}
                   customError={grade12Problem}
@@ -962,7 +1312,8 @@ export function RegistrationExperience() {
               </div>
               <p className="reg-privacy">
                 <Lock aria-hidden="true" /> Please don’t send official documents on WhatsApp. Files
-                uploaded here are stored privately.
+                uploaded here are stored privately. You’ll upload your proof of payment on the next
+                screen, after you submit.
               </p>
             </section>
 
@@ -971,7 +1322,10 @@ export function RegistrationExperience() {
                 <b>4</b>
                 <div>
                   <h2>Choose how you’d like to pay</h2>
-                  <p>Then read the declaration and sign to finish.</p>
+                  <p>
+                    Then read the declaration and sign. You’ll see our banking details and your
+                    payment reference straight after you submit.
+                  </p>
                 </div>
               </header>
               <fieldset className="reg-plans">
@@ -1088,6 +1442,7 @@ export function RegistrationExperience() {
               ))}
             </ul>
           </section>
+          <PaymentLookup onFound={setDone} />
           <section className="reg-help">
             <Phone aria-hidden="true" />
             <div>
@@ -1129,4 +1484,18 @@ function DeclarationBox() {
   );
 }
 
-export { SuccessScreen as __SS };
+/** Preview helper used by the /motion-test route. */
+export function __SS({ reference, email }: { reference: string; email: string }) {
+  return (
+    <PaymentScreen
+      session={{
+        registrationId: `${reference.toLowerCase()}-0000-0000-0000-000000000000`,
+        submissionToken: "preview",
+        email,
+        plan: "once_off",
+        proofUploaded: false,
+      }}
+      onSession={() => undefined}
+    />
+  );
+}
