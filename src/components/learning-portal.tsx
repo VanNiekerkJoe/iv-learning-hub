@@ -2077,6 +2077,7 @@ function AdminWorkspace({
   const [studentFilter, setStudentFilter] = useState<StudentFilter>("all");
   const [registrationQuery, setRegistrationQuery] = useState("");
   const [registrationFilter, setRegistrationFilter] = useState<RegistrationFilter>("all");
+  const [paymentFilter, setPaymentFilter] = useState<"all" | "paid" | "unpaid">("all");
   const [registrations, setRegistrations] = useState<RegistrationData[]>([]);
   const [selectedRegistration, setSelectedRegistration] = useState<RegistrationData | null>(null);
   const [registrationLogin, setRegistrationLogin] = useState<{
@@ -2740,6 +2741,17 @@ function AdminWorkspace({
     action: "approve" | "reject",
     notes: string,
   ) {
+
+      // ADDED: Safety check for unpaid registrations
+    if (action === "approve") {
+      const reg = registrations.find((r) => r.id === registrationId);
+      if (reg && !reg.paymentReceived) {
+        const confirmed = window.confirm(
+          `WARNING: ${reg.full_names} has not uploaded proof of payment.\n\nAre you sure you want to approve them?`
+        );
+        if (!confirmed) return;
+      }
+    }
     setBusy(true);
     setDialogError("");
     setRegistrationLogin(null);
@@ -2797,15 +2809,19 @@ function AdminWorkspace({
     const haystack = fields.join(" ").toLowerCase();
     return terms.every((term) => haystack.includes(term));
   };
-  const visibleRegistrations = registrations
+   const visibleRegistrations = registrations
     .filter(
       (registration) =>
         (registrationFilter === "all" || registration.status === registrationFilter) &&
+        (paymentFilter === "all" ||
+          (paymentFilter === "paid" && registration.paymentReceived) ||
+          (paymentFilter === "unpaid" && !registration.paymentReceived)) &&
         matches(
           registrationQuery,
           registration.full_names,
           registration.surname,
           registration.email,
+          registration.reference,
         ),
     )
     .sort(
@@ -3405,7 +3421,7 @@ function AdminWorkspace({
                 </>
               )}
             </div>
-          ) : tab === "registrations" ? (
+                  ) : tab === "registrations" ? (
             <div className="admin-table-card registration-admin-card">
               <div className="table-toolbar">
                 <div>
@@ -3420,7 +3436,7 @@ function AdminWorkspace({
                 <SearchBox
                   value={registrationQuery}
                   onChange={setRegistrationQuery}
-                  placeholder="Search by name or email"
+                  placeholder="Search by name, email or reference"
                   label="Search registrations"
                 />
                 <FilterChips
@@ -3442,6 +3458,16 @@ function AdminWorkspace({
                     },
                   ]}
                 />
+                <FilterChips
+                  label="Filter by payment"
+                  value={paymentFilter}
+                  onChange={setPaymentFilter}
+                  options={[
+                    { id: "all", label: "All payments" },
+                    { id: "paid", label: "Paid" },
+                    { id: "unpaid", label: "Not paid yet" },
+                  ]}
+                />
               </div>
               <div className="registration-admin-list">
                 {visibleRegistrations.map((registration) => (
@@ -3455,12 +3481,16 @@ function AdminWorkspace({
                       </strong>
                       <span>{registration.email}</span>
                       <small>
-                        Submitted {new Date(registration.created_at).toLocaleDateString()} ·{" "}
+                        Ref: <strong>{registration.reference}</strong> · Submitted{" "}
+                        {new Date(registration.created_at).toLocaleDateString()} ·{" "}
                         {registration.payment_plan === "once_off"
                           ? "R6,000 once-off"
                           : "R1,200 × 6 months"}
                       </small>
                     </div>
+                    <span className={`status-pill ${registration.paymentReceived ? "completed" : "not_started"}`}>
+                      {registration.paymentReceived ? "Paid" : "Not paid"}
+                    </span>
                     <span className={`status-pill ${registrationStatusClass(registration.status)}`}>
                       {registration.status === "pending"
                         ? "Needs review"
@@ -3498,6 +3528,7 @@ function AdminWorkspace({
                         onClick={() => {
                           setRegistrationQuery("");
                           setRegistrationFilter("all");
+                          setPaymentFilter("all");
                         }}
                       >
                         Clear filters
@@ -4271,89 +4302,7 @@ function RegistrationReviewDialog({
             </section>
           ) : null}
 
-          <section className="registration-review-section">
-            <div className="registration-review-heading">
-              <h3>Application details</h3>
-              <span>Submitted {new Date(registration.created_at).toLocaleString()}</span>
-            </div>
-            <dl className="registration-details-grid">
-              <div>
-                <dt>Full names</dt>
-                <dd>{registration.full_names}</dd>
-              </div>
-              <div>
-                <dt>Surname</dt>
-                <dd>{registration.surname}</dd>
-              </div>
-              <div>
-                <dt>Cell phone</dt>
-                <dd>{registration.cell_phone}</dd>
-              </div>
-              <div>
-                <dt>Email</dt>
-                <dd>{registration.email}</dd>
-              </div>
-              <div>
-                <dt>ID / passport</dt>
-                <dd>{identity}</dd>
-              </div>
-              <div>
-                <dt>Country of issue</dt>
-                <dd>{registration.passport_country || "South Africa"}</dd>
-              </div>
-              <div>
-                <dt>Gender</dt>
-                <dd>{registration.gender}</dd>
-              </div>
-              <div>
-                <dt>Ethnicity</dt>
-                <dd>{registration.ethnicity}</dd>
-              </div>
-              <div>
-                <dt>Home language</dt>
-                <dd>{registration.home_language}</dd>
-              </div>
-              <div>
-                <dt>Grade 12 passed</dt>
-                <dd>{registration.passed_grade_12 ? "Yes" : "No"}</dd>
-              </div>
-              <div>
-                <dt>Qualification</dt>
-                <dd>{registration.qualification_name}</dd>
-              </div>
-              <div>
-                <dt>Real estate employment</dt>
-                <dd>
-                  {registration.employed_at_real_estate_company
-                    ? registration.real_estate_company
-                    : "Not currently employed at a real estate company"}
-                </dd>
-              </div>
-              <div className="wide">
-                <dt>Home address</dt>
-                <dd>
-                  {registration.full_home_address}, {registration.province},{" "}
-                  {registration.postal_code}
-                </dd>
-              </div>
-              <div>
-                <dt>Payment plan</dt>
-                <dd>
-                  {registration.payment_plan === "once_off"
-                    ? "R6,000 once-off"
-                    : "R1,200 × 6 months"}
-                </dd>
-              </div>
-              <div>
-                <dt>Signature</dt>
-                <dd>
-                  {registration.signature_name} · {registration.signature_date}
-                </dd>
-              </div>
-            </dl>
-          </section>
-
-          <section className="registration-review-section">
+                   <section className="registration-review-section">
             <div className="registration-review-heading">
               <h3>Supporting documents</h3>
               <span>Private links expire after 10 minutes</span>
@@ -4370,11 +4319,6 @@ function RegistrationReviewDialog({
                   registration.education_document_name,
                   registration.documentUrls.education,
                 ],
-                [
-                  "Proof of payment",
-                  registration.payment_proof_name,
-                  registration.documentUrls.payment,
-                ],
               ].map(([label, fileName, url]) => (
                 <a href={url} target="_blank" rel="noreferrer" key={label}>
                   <FileText aria-hidden="true" />
@@ -4386,7 +4330,40 @@ function RegistrationReviewDialog({
                 </a>
               ))}
             </div>
+
+            <div className="registration-review-heading" style={{ marginTop: "1.5rem" }}>
+              <h3>Proof of payment</h3>
+              <span>
+                {registration.paymentReceived ? "Uploaded by student" : "Not uploaded yet"}
+              </span>
+            </div>
+            {registration.documentUrls.payment ? (
+              <div className="registration-document-links">
+                <a
+                  href={registration.documentUrls.payment}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  <FileText aria-hidden="true" />
+                  <span>
+                    <strong>View Proof of Payment</strong>
+                    <small>{registration.payment_proof_name}</small>
+                  </span>
+                  <ArrowRight aria-hidden="true" />
+                </a>
+              </div>
+            ) : (
+              <div style={{ padding: "1rem", background: "#fffbeb", border: "1px solid #fcd34d", borderRadius: "0.5rem" }}>
+                <p style={{ margin: 0, fontSize: "0.875rem", color: "#92400e" }}>
+                  <strong>No proof uploaded yet.</strong> Please check your bank statement for the reference:{" "}
+                  <strong style={{ display: "inline-block", marginTop: "0.25rem", padding: "0.125rem 0.375rem", background: "#fef3c7", borderRadius: "0.25rem", fontFamily: "monospace" }}>
+                    {registration.reference}
+                  </strong>
+                </p>
+              </div>
+            )}
           </section>
+
 
           <section className="registration-review-section">
             <div className="registration-review-heading">
