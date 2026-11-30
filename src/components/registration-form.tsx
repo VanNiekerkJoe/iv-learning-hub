@@ -271,22 +271,12 @@ function SelectField({
   const ref = useRef<HTMLSelectElement>(null);
   const id = `reg-${name}`;
 
+  // Keep the native validity in sync with custom errors
   useEffect(() => {
-    const element = ref.current;
-    if (!element) return;
-    element.setCustomValidity(customError);
-    setMessage((previous) =>
-      customError
-        ? customError
-        : previous && !element.validity.valid
-          ? describeProblem(element, undefined)
-          : "",
-    );
+    if (ref.current) {
+      ref.current.setCustomValidity(customError);
+    }
   }, [customError]);
-
-  function check(element: HTMLSelectElement) {
-    setMessage(describeProblem(element, undefined));
-  }
 
   return (
     <div className={`reg-field${wide ? " wide" : ""}${message ? " invalid" : ""}`}>
@@ -301,14 +291,17 @@ function SelectField({
         aria-describedby={message ? `${id}-error` : undefined}
         onChange={(event) => {
           onChange(event.target.value);
-          if (message) check(event.currentTarget);
+          setMessage(""); // Clear error message immediately upon change
         }}
-        onBlur={(event) => {
-          if (value) check(event.currentTarget); // Only validate on blur if they've actually picked something or if it's empty
+        onInvalid={(event) => {
+          const el = event.currentTarget;
+          if (el.validity.valueMissing) setMessage("This is required.");
+          else if (el.validity.customError) setMessage(el.validationMessage);
         }}
-        onInvalid={(event) => check(event.currentTarget)}
       >
-        <option value="">{placeholder}</option>
+        <option value="" disabled hidden>
+          {placeholder}
+        </option>
         {options.map((option) => {
           const item = typeof option === "string" ? { value: option, label: option } : option;
           return (
