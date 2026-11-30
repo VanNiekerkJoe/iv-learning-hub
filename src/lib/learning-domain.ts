@@ -119,3 +119,11 @@ export function isValidSouthAfricanId(value: string): boolean {
   }
   return sum % 10 === 0;
 }
+
+/**
+ * A short, human-readable reference derived from the registration UUID.
+ * Example: `REG-1A2B3C4D`. Used on the student payment screen and in the admin list.
+ */
+export function registrationReference(registrationId: string) {
+  return `REG-${registrationId.replaceAll("-", "").slice(0, 8).toUpperCase()}`;
+}
