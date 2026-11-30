@@ -6,10 +6,12 @@ import {
   type DragEvent,
   type FormEvent,
   type InputHTMLAttributes,
+  type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
 import {
   ArrowRight,
   Check,
+  ChevronDown,
   Clock3,
   Copy,
   FileText,
@@ -268,49 +270,124 @@ function SelectField({
   placeholder?: string;
 }) {
   const [message, setMessage] = useState("");
-  const ref = useRef<HTMLSelectElement>(null);
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(-1);
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const proxyRef = useRef<HTMLInputElement>(null);
   const id = `reg-${name}`;
 
-  // Keep the native validity in sync with custom errors
+  const items = options.map((option) =>
+    typeof option === "string" ? { value: option, label: option } : option,
+  );
+  const selected = items.find((item) => item.value === value);
+
+  // The hidden proxy input carries `required` and custom errors for native form validation.
   useEffect(() => {
-    if (ref.current) {
-      ref.current.setCustomValidity(customError);
+    proxyRef.current?.setCustomValidity(customError);
+  }, [customError, value]);
+
+  useEffect(() => {
+    if (!open) return;
+    function onDown(event: PointerEvent) {
+      if (!wrapRef.current?.contains(event.target as Node)) setOpen(false);
     }
-  }, [customError]);
+    document.addEventListener("pointerdown", onDown);
+    return () => document.removeEventListener("pointerdown", onDown);
+  }, [open]);
+
+  function openList() {
+    setActive(
+      Math.max(
+        0,
+        items.findIndex((item) => item.value === value),
+      ),
+    );
+    setOpen(true);
+  }
+
+  function choose(next: string) {
+    onChange(next);
+    setMessage("");
+    setOpen(false);
+    buttonRef.current?.focus();
+  }
+
+  function onKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>) {
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      if (!open) {
+        openList();
+        return;
+      }
+      setActive((index) =>
+        event.key === "ArrowDown" ? Math.min(items.length - 1, index + 1) : Math.max(0, index - 1),
+      );
+    } else if ((event.key === "Enter" || event.key === " ") && open) {
+      event.preventDefault();
+      const item = items[active];
+      if (item) choose(item.value);
+    } else if (event.key === "Escape" && open) {
+      event.preventDefault();
+      setOpen(false);
+    }
+  }
 
   return (
-    <div className={`reg-field${wide ? " wide" : ""}${message ? " invalid" : ""}`}>
+    <div
+      ref={wrapRef}
+      className={`reg-field reg-select${wide ? " wide" : ""}${message ? " invalid" : ""}${open ? " open" : ""}`}
+    >
       <label htmlFor={id}>{label}</label>
-      <select
-        ref={ref}
+      <button
+        ref={buttonRef}
         id={id}
-        name={name}
-        required
-        value={value}
+        type="button"
+        className={`reg-select-trigger${selected ? "" : " placeholder"}`}
+        aria-haspopup="listbox"
+        aria-expanded={open}
         aria-invalid={Boolean(message)}
         aria-describedby={message ? `${id}-error` : undefined}
-        onChange={(event) => {
-          onChange(event.target.value);
-          setMessage(""); // Clear error message immediately upon change
-        }}
+        onClick={() => (open ? setOpen(false) : openList())}
+        onKeyDown={onKeyDown}
+      >
+        <span>{selected ? selected.label : placeholder}</span>
+        <ChevronDown aria-hidden="true" />
+      </button>
+      <input
+        ref={proxyRef}
+        className="reg-select-proxy"
+        name={name}
+        value={value}
+        required
+        tabIndex={-1}
+        aria-hidden="true"
+        onChange={() => undefined}
+        onFocus={() => buttonRef.current?.focus()}
         onInvalid={(event) => {
           const el = event.currentTarget;
           if (el.validity.valueMissing) setMessage("This is required.");
           else if (el.validity.customError) setMessage(el.validationMessage);
         }}
-      >
-        <option value="" disabled hidden>
-          {placeholder}
-        </option>
-        {options.map((option) => {
-          const item = typeof option === "string" ? { value: option, label: option } : option;
-          return (
-            <option value={item.value} key={item.value}>
+      />
+      {open && (
+        <ul className="reg-select-list" role="listbox" aria-labelledby={id}>
+          {items.map((item, index) => (
+            <li
+              key={item.value}
+              role="option"
+              aria-selected={item.value === value}
+              className={`${item.value === value ? "selected" : ""}${index === active ? " active" : ""}`}
+              onMouseEnter={() => setActive(index)}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => choose(item.value)}
+            >
               {item.label}
-            </option>
-          );
-        })}
-      </select>
+              {item.value === value && <Check aria-hidden="true" />}
+            </li>
+          ))}
+        </ul>
+      )}
       {message && (
         <small className="reg-error" id={`${id}-error`} role="alert">
           {message}
