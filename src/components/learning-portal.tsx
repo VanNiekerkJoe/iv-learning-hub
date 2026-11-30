@@ -3488,15 +3488,17 @@ function AdminWorkspace({
                           : "R1,200 × 6 months"}
                       </small>
                     </div>
-                    <span className={`status-pill ${registration.paymentReceived ? "completed" : "not_started"}`}>
-                      {registration.paymentReceived ? "Paid" : "Not paid"}
-                    </span>
-                    <span className={`status-pill ${registrationStatusClass(registration.status)}`}>
-                      {registration.status === "pending"
-                        ? "Needs review"
-                        : registration.status.charAt(0).toUpperCase() +
-                          registration.status.slice(1)}
-                    </span>
+                    <div className="registration-admin-status">
+                      <span className={`status-pill ${registration.paymentReceived ? "completed" : "not_started"}`}>
+                        {registration.paymentReceived ? "Paid" : "Not paid"}
+                      </span>
+                      <span className={`status-pill ${registrationStatusClass(registration.status)}`}>
+                        {registration.status === "pending"
+                          ? "Needs review"
+                          : registration.status.charAt(0).toUpperCase() +
+                            registration.status.slice(1)}
+                      </span>
+                    </div>
                     <button
                       className="outline-button"
                       type="button"

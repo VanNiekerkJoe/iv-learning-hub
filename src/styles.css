@@ -4684,8 +4684,27 @@
   grid-template-columns: 42px minmax(0, 1fr) auto auto;
   align-items: center;
   gap: 16px;
-  padding: 18px 20px;
+  padding: 18px 22px;
   border-bottom: 1px solid oklch(0.92 0.008 255);
+}
+
+.registration-admin-row:hover {
+  background: oklch(0.985 0.004 255);
+}
+
+.registration-admin-status {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.registration-admin-row .outline-button {
+  flex: none;
+  min-width: 168px;
+  justify-content: center;
+  white-space: nowrap;
 }
 
 .registration-admin-row:last-child {
@@ -4706,7 +4725,7 @@
 .registration-admin-copy small {
   overflow: hidden;
   color: oklch(0.49 0 0);
-  font-size: 0.72rem;
+  font-size: 0.8rem;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -4969,13 +4988,16 @@
   .registration-admin-row {
     grid-template-columns: 42px minmax(0, 1fr);
   }
-  .registration-admin-row .status-pill,
+  .registration-admin-status,
   .registration-admin-row .outline-button {
     grid-column: 2;
     justify-self: start;
   }
   .registration-admin-row .outline-button {
     width: 100%;
+  }
+  .registration-admin-copy small {
+    white-space: normal;
   }
   .registration-details-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));

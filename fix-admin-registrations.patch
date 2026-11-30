@@ -1,0 +1,94 @@
+diff --git a/src/components/learning-portal.tsx b/src/components/learning-portal.tsx
+index 85cc7f1..3a23220 100644
+--- a/src/components/learning-portal.tsx
++++ b/src/components/learning-portal.tsx
+@@ -3488,15 +3488,17 @@ function AdminWorkspace({
+                           : "R1,200 × 6 months"}
+                       </small>
+                     </div>
+-                    <span className={`status-pill ${registration.paymentReceived ? "completed" : "not_started"}`}>
+-                      {registration.paymentReceived ? "Paid" : "Not paid"}
+-                    </span>
+-                    <span className={`status-pill ${registrationStatusClass(registration.status)}`}>
+-                      {registration.status === "pending"
+-                        ? "Needs review"
+-                        : registration.status.charAt(0).toUpperCase() +
+-                          registration.status.slice(1)}
+-                    </span>
++                    <div className="registration-admin-status">
++                      <span className={`status-pill ${registration.paymentReceived ? "completed" : "not_started"}`}>
++                        {registration.paymentReceived ? "Paid" : "Not paid"}
++                      </span>
++                      <span className={`status-pill ${registrationStatusClass(registration.status)}`}>
++                        {registration.status === "pending"
++                          ? "Needs review"
++                          : registration.status.charAt(0).toUpperCase() +
++                            registration.status.slice(1)}
++                      </span>
++                    </div>
+                     <button
+                       className="outline-button"
+                       type="button"
+diff --git a/src/styles.css b/src/styles.css
+index 2dfa297..31837f7 100644
+--- a/src/styles.css
++++ b/src/styles.css
+@@ -4684,10 +4684,29 @@
+   grid-template-columns: 42px minmax(0, 1fr) auto auto;
+   align-items: center;
+   gap: 16px;
+-  padding: 18px 20px;
++  padding: 18px 22px;
+   border-bottom: 1px solid oklch(0.92 0.008 255);
+ }
+ 
++.registration-admin-row:hover {
++  background: oklch(0.985 0.004 255);
++}
++
++.registration-admin-status {
++  display: flex;
++  align-items: center;
++  justify-content: flex-end;
++  gap: 8px;
++  white-space: nowrap;
++}
++
++.registration-admin-row .outline-button {
++  flex: none;
++  min-width: 168px;
++  justify-content: center;
++  white-space: nowrap;
++}
++
+ .registration-admin-row:last-child {
+   border-bottom: 0;
+ }
+@@ -4706,7 +4725,7 @@
+ .registration-admin-copy small {
+   overflow: hidden;
+   color: oklch(0.49 0 0);
+-  font-size: 0.72rem;
++  font-size: 0.8rem;
+   text-overflow: ellipsis;
+   white-space: nowrap;
+ }
+@@ -4969,7 +4988,7 @@
+   .registration-admin-row {
+     grid-template-columns: 42px minmax(0, 1fr);
+   }
+-  .registration-admin-row .status-pill,
++  .registration-admin-status,
+   .registration-admin-row .outline-button {
+     grid-column: 2;
+     justify-self: start;
+@@ -4977,6 +4996,9 @@
+   .registration-admin-row .outline-button {
+     width: 100%;
+   }
++  .registration-admin-copy small {
++    white-space: normal;
++  }
+   .registration-details-grid {
+     grid-template-columns: repeat(2, minmax(0, 1fr));
+   }
