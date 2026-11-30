@@ -7,6 +7,7 @@ import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import {
   isRecentlyDeleted,
   readPasswordState,
+  registrationReference,
   STARTER_MODULES,
   validateNewPassword,
 } from "@/lib/learning-domain";
@@ -50,7 +51,6 @@ export type StudentRegistrationInput = {
   documents: {
     identity: RegistrationDocumentInput;
     education: RegistrationDocumentInput;
-    payment: RegistrationDocumentInput;
   };
   website: string;
 };
@@ -149,7 +149,6 @@ function validateStudentRegistration(input: StudentRegistrationInput) {
     documents: {
       identity: validateRegistrationDocument(input.documents?.identity, "ID or passport"),
       education: validateRegistrationDocument(input.documents?.education, "Matric document"),
-      payment: validateRegistrationDocument(input.documents?.payment, "Proof of payment"),
     },
   };
 }
@@ -185,8 +184,6 @@ async function requireActiveProfile(
   if (!profile.active)
     throw new Error("This account is currently inactive. Contact IV Consulting for help.");
 
-  // The flag is only ever written by server functions with the service role, so no service key
-  // means nothing could have set it.
   let mustChangePassword = false;
   let passwordChangedAt: string | null = null;
   let passwordResetRequestedAt: string | null = null;
@@ -243,11 +240,6 @@ export const beginStudentRegistration = createServerFn({ method: "POST" })
         "education-document",
         data.documents.education.name,
       ),
-      payment: await registrationPath(
-        registrationId,
-        "proof-of-payment",
-        data.documents.payment.name,
-      ),
     };
 
     const { error: insertError } = await supabaseAdmin.from("student_registrations").insert({
@@ -275,8 +267,6 @@ export const beginStudentRegistration = createServerFn({ method: "POST" })
       id_document_name: data.documents.identity.name,
       education_document_path: paths.education,
       education_document_name: data.documents.education.name,
-      payment_proof_path: paths.payment,
-      payment_proof_name: data.documents.payment.name,
       declaration_accepted: data.declarationAccepted,
       signature_name: data.signatureName,
       signature_date: data.signatureDate,
@@ -323,9 +313,7 @@ export const completeStudentRegistration = createServerFn({ method: "POST" })
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const { data: registration, error } = await supabaseAdmin
       .from("student_registrations")
-      .select(
-        "id, status, submission_token_hash, id_document_path, education_document_path, payment_proof_path",
-      )
+      .select("id, status, submission_token_hash, id_document_path, education_document_path")
       .eq("id", data.registrationId)
       .maybeSingle();
     if (error || !registration || registration.status !== "draft") {
@@ -342,11 +330,7 @@ export const completeStudentRegistration = createServerFn({ method: "POST" })
       .list(data.registrationId, { limit: 10 });
     if (listError) throw new Error("Your uploaded documents could not be verified.");
     const uploadedNames = new Set((uploaded ?? []).map((file) => file.name));
-    const expectedPaths = [
-      registration.id_document_path,
-      registration.education_document_path,
-      registration.payment_proof_path,
-    ];
+    const expectedPaths = [registration.id_document_path, registration.education_document_path];
     if (expectedPaths.some((path) => !uploadedNames.has(path.split("/").at(-1) ?? ""))) {
       throw new Error("One or more documents did not upload. Please upload all documents again.");
     }
@@ -358,6 +342,157 @@ export const completeStudentRegistration = createServerFn({ method: "POST" })
       .eq("status", "draft");
     if (updateError) throw new Error("Your registration could not be submitted.");
     return { submitted: true };
+  });
+
+function validateSubmissionCredentials(input: { registrationId: string; submissionToken: string }) {
+  if (
+    typeof input?.registrationId !== "string" ||
+    !input.registrationId ||
+    typeof input?.submissionToken !== "string" ||
+    !input.submissionToken
+  ) {
+    throw new Error("We couldn't verify your registration. Please try again.");
+  }
+  return { registrationId: input.registrationId, submissionToken: input.submissionToken };
+}
+
+async function requireOwnRegistration(registrationId: string, submissionToken: string) {
+  const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+  const { data: registration, error } = await supabaseAdmin
+    .from("student_registrations")
+    .select("id, status, submission_token_hash, payment_proof_path, payment_proof_uploaded_at")
+    .eq("id", registrationId)
+    .maybeSingle();
+  if (
+    error ||
+    !registration ||
+    (await hashRegistrationToken(submissionToken)) !== registration.submission_token_hash
+  ) {
+    throw new Error("We couldn't verify your registration. Please check your details.");
+  }
+  if (registration.status !== "pending") {
+    throw new Error(
+      registration.status === "approved"
+        ? "Your registration has already been approved. You can sign in once you receive your login details."
+        : "Proof of payment can only be added to a registration that is waiting for review.",
+    );
+  }
+  return { supabaseAdmin, registration };
+}
+
+export const beginPaymentProofUpload = createServerFn({ method: "POST" })
+  .validator(
+    (input: {
+      registrationId: string;
+      submissionToken: string;
+      document: RegistrationDocumentInput;
+    }) => ({
+      ...validateSubmissionCredentials(input),
+      document: validateRegistrationDocument(input.document, "Proof of payment"),
+    }),
+  )
+  .handler(async ({ data }) => {
+    const { supabaseAdmin, registration } = await requireOwnRegistration(
+      data.registrationId,
+      data.submissionToken,
+    );
+    const path = await registrationPath(registration.id, "proof-of-payment", data.document.name);
+    if (registration.payment_proof_path && registration.payment_proof_path !== path) {
+      await supabaseAdmin.storage
+        .from(REGISTRATION_BUCKET)
+        .remove([registration.payment_proof_path]);
+    }
+    const { data: upload, error } = await supabaseAdmin.storage
+      .from(REGISTRATION_BUCKET)
+      .createSignedUploadUrl(path, { upsert: true });
+    if (error || !upload) {
+      throw new Error("Secure upload could not be prepared. Please try again.");
+    }
+    return { path, token: upload.token };
+  });
+
+export const completePaymentProofUpload = createServerFn({ method: "POST" })
+  .validator((input: { registrationId: string; submissionToken: string; fileName: string }) => ({
+    ...validateSubmissionCredentials(input),
+    fileName: cleanRegistrationText(input?.fileName, "File name", 180),
+  }))
+  .handler(async ({ data }) => {
+    const { supabaseAdmin, registration } = await requireOwnRegistration(
+      data.registrationId,
+      data.submissionToken,
+    );
+    const path = await registrationPath(registration.id, "proof-of-payment", data.fileName);
+    const { data: files, error: listError } = await supabaseAdmin.storage
+      .from(REGISTRATION_BUCKET)
+      .list(registration.id, { limit: 10 });
+    if (listError) throw new Error("Your proof of payment could not be verified.");
+    if (!(files ?? []).some((file) => file.name === path.split("/").at(-1))) {
+      throw new Error("The file did not upload. Please try again.");
+    }
+    const now = new Date().toISOString();
+    const { error: updateError } = await supabaseAdmin
+      .from("student_registrations")
+      .update({
+        payment_proof_path: path,
+        payment_proof_name: data.fileName,
+        payment_proof_uploaded_at: now,
+        updated_at: now,
+      })
+      .eq("id", registration.id)
+      .eq("status", "pending");
+    if (updateError) throw new Error("Your proof of payment could not be saved.");
+    return { received: true as const, uploadedAt: now };
+  });
+
+export const findRegistrationForPayment = createServerFn({ method: "POST" })
+  .validator((input: { reference: string; email: string }) => {
+    const reference = String(input?.reference ?? "")
+      .toUpperCase()
+      .replace(/^REG-?/, "")
+      .replace(/[^A-Z0-9]/g, "");
+    const email = String(input?.email ?? "")
+      .trim()
+      .toLowerCase();
+    if (reference.length !== 8 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      throw new Error(
+        "Enter your reference number (like REG-1A2B3C4D) and the email you registered with.",
+      );
+    }
+    return { reference, email };
+  })
+  .handler(async ({ data }) => {
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const { data: candidates, error } = await supabaseAdmin
+      .from("student_registrations")
+      .select("id, status, payment_plan, payment_proof_uploaded_at, email")
+      .eq("email", data.email)
+      .in("status", ["pending", "approved"])
+      .limit(25);
+    const match = (candidates ?? []).find(
+      (item) => registrationReference(item.id) === `REG-${data.reference}`,
+    );
+    const notFound =
+      "We couldn't find a registration with that reference and email. Check both and try again.";
+    if (error || !match) throw new Error(notFound);
+    if (match.status !== "pending") {
+      throw new Error(
+        "This registration has already been approved. You'll receive your login details from IV Consulting.",
+      );
+    }
+    const submissionToken = crypto.randomUUID() + crypto.randomUUID();
+    const { error: updateError } = await supabaseAdmin
+      .from("student_registrations")
+      .update({ submission_token_hash: await hashRegistrationToken(submissionToken) })
+      .eq("id", match.id)
+      .eq("status", "pending");
+    if (updateError) throw new Error(notFound);
+    return {
+      registrationId: match.id,
+      submissionToken,
+      email: match.email,
+      paymentPlan: match.payment_plan,
+      proofUploaded: Boolean(match.payment_proof_uploaded_at),
+    };
   });
 
 export const listStudentRegistrations = createServerFn({ method: "GET" })
@@ -375,6 +510,9 @@ export const listStudentRegistrations = createServerFn({ method: "GET" })
     return {
       registrations: await Promise.all(
         (registrations ?? []).map(async (registration) => {
+          const proofPath = registration.payment_proof_uploaded_at
+            ? registration.payment_proof_path
+            : null;
           const [identity, education, payment] = await Promise.all([
             supabaseAdmin.storage
               .from(REGISTRATION_BUCKET)
@@ -382,13 +520,15 @@ export const listStudentRegistrations = createServerFn({ method: "GET" })
             supabaseAdmin.storage
               .from(REGISTRATION_BUCKET)
               .createSignedUrl(registration.education_document_path, 600),
-            supabaseAdmin.storage
-              .from(REGISTRATION_BUCKET)
-              .createSignedUrl(registration.payment_proof_path, 600),
+            proofPath
+              ? supabaseAdmin.storage.from(REGISTRATION_BUCKET).createSignedUrl(proofPath, 600)
+              : Promise.resolve({ data: null }),
           ] as const);
           return {
             ...registration,
             submission_token_hash: undefined,
+            reference: registrationReference(registration.id),
+            paymentReceived: Boolean(registration.payment_proof_uploaded_at),
             documentUrls: {
               identity: identity.data?.signedUrl ?? "",
               education: education.data?.signedUrl ?? "",
@@ -745,7 +885,6 @@ export const updateOwnName = createServerFn({ method: "POST" })
     return { fullName };
   })
   .handler(async ({ data, context }) => {
-    // Students’ names stay under administrator control because they appear on the content watermark.
     await requireAdministrator(context.userId, context.supabase as PortalDb);
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const { error } = await supabaseAdmin
@@ -845,7 +984,6 @@ export const requestPasswordReset = createServerFn({ method: "POST" })
     return { email, note };
   })
   .handler(async ({ data }) => {
-    // The answer never reveals whether an account exists for this email.
     const received = { received: true as const };
     try {
       const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
@@ -1124,7 +1262,6 @@ export const invitePortalStudent = createServerFn({ method: "POST" })
     );
     if (error || !invitation.user) throw new Error("The student invitation could not be sent.");
     const studentUuid = invitation.user.id;
-    // Invited students arrive without a password, so they set their own on first sign-in.
     const { error: flagError } = await supabaseAdmin.auth.admin.updateUserById(studentUuid, {
       app_metadata: { must_change_password: true },
     });
