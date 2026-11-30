@@ -146,6 +146,7 @@ const LANGUAGES = [
   "Tshivenda",
   "isiNdebele",
   "Other",
+  "Rather not say",
 ];
 
 const MAX_FILE_SIZE = 10 * 1024 * 1024;
@@ -302,7 +303,9 @@ function SelectField({
           onChange(event.target.value);
           if (message) check(event.currentTarget);
         }}
-        onBlur={(event) => check(event.currentTarget)}
+        onBlur={(event) => {
+          if (value) check(event.currentTarget); // Only validate on blur if they've actually picked something or if it's empty
+        }}
         onInvalid={(event) => check(event.currentTarget)}
       >
         <option value="">{placeholder}</option>
@@ -1202,14 +1205,14 @@ export function RegistrationExperience() {
                 <SelectField
                   label="Gender"
                   name="gender"
-                  options={["Male", "Female"]}
+                  options={["Male", "Female", "Rather not say"]}
                   value={gender}
                   onChange={setGender}
                 />
                 <SelectField
                   label="Ethnicity"
                   name="ethnicity"
-                  options={["African", "Coloured", "Indian", "White"]}
+                  options={["African", "Coloured", "Indian", "White", "Rather not say"]}
                   value={ethnicity}
                   onChange={setEthnicity}
                 />
@@ -1219,7 +1222,7 @@ export function RegistrationExperience() {
                   options={LANGUAGES}
                   value={homeLanguage}
                   onChange={setHomeLanguage}
-                  wide={homeLanguage !== "Other"}
+                  wide={homeLanguage !== "Other" && homeLanguage !== "Rather not say"}
                 />
                 {homeLanguage === "Other" && <Field label="Which language?" name="otherLanguage" />}
                 <Field
