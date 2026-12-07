@@ -2098,7 +2098,7 @@ export const listAssignmentSubmissions = createServerFn({ method: "GET" })
       context.supabase
         .from("assignment_submissions")
         .select(
-          "id, assignment_id, student_id, text_answer, file_path, file_name, status, marks, feedback, submitted_at, updated_at, profiles(full_name, student_id)",
+          "id, assignment_id, student_id, text_answer, file_path, file_name, status, marks, feedback, submitted_at, updated_at, profiles!assignment_submissions_student_id_fkey(full_name, student_id)",
         )
         .eq("assignment_id", data.assignmentId)
         .order("submitted_at"),
@@ -2140,9 +2140,6 @@ export const reviewAssignmentSubmission = createServerFn({ method: "POST" })
     if (lookupError || !submission) {
       throw new Error("This submission no longer exists.");
     }
-    if (submission.status === "marked" || submission.status === "returned") {
-      throw new Error("This submission has already been reviewed.");
-    }
     if (data.status === "marked" && data.marks === null) {
       const { data: assignment } = await context.supabase
         .from("assignments")
@@ -2163,7 +2160,6 @@ export const reviewAssignmentSubmission = createServerFn({ method: "POST" })
         reviewed_by: context.userId,
       })
       .eq("id", data.submissionId)
-      .eq("status", "submitted")
       .select("id")
       .maybeSingle();
     if (error || !updated) {
