@@ -1,3 +1,5 @@
+import { StudentAssignmentsPanel, AdminAssignmentsPanel } from "./assignments";
+
 import {
   useCallback,
   useEffect,
@@ -126,11 +128,11 @@ type LoginDetails = {
   temporaryPassword: string;
   loginPath: string;
 };
-type AdminTab = "overview" | "registrations" | "content" | "students" | "settings";
+type AdminTab = "overview" | "registrations" | "assignments" | "content" | "students" | "settings";
 type StudentFilter = "all" | "attention" | "awaiting" | "inactive" | "admins";
 type RegistrationFilter = "all" | "pending" | "approved" | "rejected";
 
-const ADMIN_TABS: AdminTab[] = ["overview", "registrations", "content", "students", "settings"];
+const ADMIN_TABS: AdminTab[] = ["overview", "registrations", "assignments", "content", "students", "settings"];
 
 function adminTabFromHash(): AdminTab {
   if (typeof window === "undefined") return "overview";
@@ -2890,9 +2892,10 @@ function AdminWorkspace({
           <p className="eyebrow">ADMINISTRATION</p>
           <nav aria-label="Administration">
             {(
-              [
+                            [
                 ["overview", LayoutDashboard, "Overview"],
                 ["registrations", FileText, "Registrations"],
+                ["assignments", FileText, "Assignments"], // <-- ADD THIS
                 ["content", BookOpen, "Course content"],
                 ["students", Users, "Students"],
                 ["settings", Settings, "Settings"],
@@ -2939,16 +2942,18 @@ function AdminWorkspace({
         <div className="admin-topline">
           <div>
             <p className="eyebrow">IV CONSULTING · ADMIN</p>
-            <h1>
+                      <h1>
               {tab === "overview"
                 ? "Overview"
                 : tab === "content"
                   ? (contentFolder?.title ?? "Course content")
                   : tab === "registrations"
                     ? "Student registrations"
-                    : tab === "students"
-                      ? "People & access"
-                      : "Settings"}
+                    : tab === "assignments"
+                      ? "Assignments"
+                      : tab === "students"
+                        ? "People & access"
+                        : "Settings"}
             </h1>
           </div>
           <div className="admin-topline-actions">
@@ -3030,7 +3035,7 @@ function AdminWorkspace({
             </p>
           )}
         </Presence>
-        <div className="admin-tab-panel" key={tab}>
+               <div className="admin-tab-panel" key={tab}>
           {!error && !data ? null : tab === "overview" ? (
             <div className="admin-overview">
               <section className="admin-welcome-band" aria-label="Administration overview">
@@ -3417,11 +3422,13 @@ function AdminWorkspace({
                         .toLowerCase()
                         .includes(search.toLowerCase()),
                     ) && <p className="empty-search">No module folders match “{search}”.</p>}
-                  </div>
+                                    </div>
                 </>
               )}
             </div>
-                  ) : tab === "registrations" ? (
+          ) : tab === "assignments" ? (
+            <AdminAssignmentsPanel />
+          ) : tab === "registrations" ? (
             <div className="admin-table-card registration-admin-card">
               <div className="table-toolbar">
                 <div>

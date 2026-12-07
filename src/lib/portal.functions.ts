@@ -55,8 +55,21 @@ export type StudentRegistrationInput = {
   website: string;
 };
 
+export type AssignmentInput = {
+  id?: string;
+  moduleId: string;
+  title: string;
+  instructions: string;
+  dueAt: string | null;
+  maxMarks: number | null;
+  isPublished: boolean;
+};
+
 const REGISTRATION_BUCKET = "student-registration-documents";
 const MAX_REGISTRATION_FILE_SIZE = 10 * 1024 * 1024;
+
+const ASSIGNMENT_BUCKET = "iv-assignment-submissions";
+const MAX_ASSIGNMENT_FILE_SIZE = 25 * 1024 * 1024;
 
 function cleanRegistrationText(value: unknown, field: string, maxLength = 500) {
   if (typeof value !== "string") throw new Error(`${field} is required.`);
@@ -220,6 +233,10 @@ async function requireAdministrator(userId: string, supabase: PortalDb) {
     throw new Error("Administrator access is required for this action.");
   }
 }
+
+// ---------------------------------------------------------------------------
+// Student registration
+// ---------------------------------------------------------------------------
 
 export const beginStudentRegistration = createServerFn({ method: "POST" })
   .validator((input: StudentRegistrationInput) => validateStudentRegistration(input))
@@ -667,6 +684,10 @@ export const reviewStudentRegistration = createServerFn({ method: "POST" })
     };
   });
 
+// ---------------------------------------------------------------------------
+// Portal profile & dashboard
+// ---------------------------------------------------------------------------
+
 export const getPortalProfile = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
   .handler(async ({ context }) =>
@@ -885,7 +906,7 @@ export const updateOwnName = createServerFn({ method: "POST" })
     return { fullName };
   })
   .handler(async ({ data, context }) => {
-    await requireAdministrator(context.userId, context.supabase as PortalDb);
+    await requireActiveProfile(context as PortalContext, { allowPasswordChange: true });
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const { error } = await supabaseAdmin
       .from("profiles")
@@ -894,6 +915,10 @@ export const updateOwnName = createServerFn({ method: "POST" })
     if (error) throw new Error("Your name could not be saved.");
     return { saved: true };
   });
+
+// ---------------------------------------------------------------------------
+// Password management
+// ---------------------------------------------------------------------------
 
 export const requestOwnPasswordReset = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
@@ -916,7 +941,7 @@ export const requestOwnPasswordReset = createServerFn({ method: "POST" })
     const requestedAt = new Date().toISOString();
     const { error } = await supabaseAdmin.auth.admin.updateUserById(context.userId, {
       app_metadata: {
-        ...authData.user.app_metadata,
+        ...(authData.user.app_metadata ?? {}),
         password_reset_request: { requested_at: requestedAt, note: data.note },
       },
     });
@@ -942,9 +967,14 @@ export const completePasswordSetup = createServerFn({ method: "POST" })
       );
     }
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const { data: authData, error: authError } = await supabaseAdmin.auth.admin.getUserById(
+      context.userId,
+    );
+    if (authError || !authData.user) throw new Error("Your account could not be verified.");
     const { error } = await supabaseAdmin.auth.admin.updateUserById(context.userId, {
       password: data.password,
       app_metadata: {
+        ...(authData.user.app_metadata ?? {}),
         must_change_password: false,
         password_reset_request: null,
         password_changed_at: new Date().toISOString(),
@@ -963,7 +993,7 @@ export const completePasswordSetup = createServerFn({ method: "POST" })
 async function findAuthUserByEmail(email: string) {
   const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
   const perPage = 1000;
-  for (let page = 1; page <= 5; page += 1) {
+  for (let page = 1; page <= 50; page += 1) {
     const { data, error } = await supabaseAdmin.auth.admin.listUsers({ page, perPage });
     if (error) throw error;
     const match = data.users.find((user) => user.email?.toLowerCase() === email);
@@ -1002,13 +1032,16 @@ export const requestPasswordReset = createServerFn({ method: "POST" })
       }
       const { error } = await supabaseAdmin.auth.admin.updateUserById(user.id, {
         app_metadata: {
-          ...user.app_metadata,
+          ...(user.app_metadata ?? {}),
           password_reset_request: { requested_at: new Date().toISOString(), note: data.note },
         },
       });
       if (error) throw error;
     } catch (error) {
-      console.error("Password reset enquiry failed", error);
+      console.error(
+        "Password reset enquiry failed",
+        error instanceof Error ? error.message : "unknown error",
+      );
       throw new Error("Your request could not be sent. Please try again or contact IV Consulting.");
     }
     return received;
@@ -1042,10 +1075,11 @@ export const resolvePasswordReset = createServerFn({ method: "POST" })
     if (profile.role !== "student") {
       throw new Error("Passwords can only be reset here for student accounts.");
     }
+    const currentMetadata = authData.user.app_metadata ?? {};
 
     if (data.action === "decline") {
       const { error } = await supabaseAdmin.auth.admin.updateUserById(profile.id, {
-        app_metadata: { password_reset_request: null },
+        app_metadata: { ...currentMetadata, password_reset_request: null },
       });
       if (error) throw new Error("The request could not be dismissed.");
       return { status: "declined" as const };
@@ -1055,6 +1089,7 @@ export const resolvePasswordReset = createServerFn({ method: "POST" })
     const { error } = await supabaseAdmin.auth.admin.updateUserById(profile.id, {
       password: temporaryPassword,
       app_metadata: {
+        ...currentMetadata,
         must_change_password: true,
         password_reset_request: null,
         password_reset_by: context.userId,
@@ -1073,6 +1108,10 @@ export const resolvePasswordReset = createServerFn({ method: "POST" })
       },
     };
   });
+
+// ---------------------------------------------------------------------------
+// Admin portal data
+// ---------------------------------------------------------------------------
 
 export const listAdminPortalData = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
@@ -1263,7 +1302,10 @@ export const invitePortalStudent = createServerFn({ method: "POST" })
     if (error || !invitation.user) throw new Error("The student invitation could not be sent.");
     const studentUuid = invitation.user.id;
     const { error: flagError } = await supabaseAdmin.auth.admin.updateUserById(studentUuid, {
-      app_metadata: { must_change_password: true },
+      app_metadata: {
+        ...(invitation.user.app_metadata ?? {}),
+        must_change_password: true,
+      },
     });
     if (flagError) {
       throw new Error("The invitation was sent, but the first sign-in setup could not be saved.");
@@ -1376,6 +1418,10 @@ export const updateStudentPortalAccess = createServerFn({ method: "POST" })
     }
     return { saved: true };
   });
+
+// ---------------------------------------------------------------------------
+// Content folders & modules
+// ---------------------------------------------------------------------------
 
 export const savePortalFolder = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
@@ -1776,4 +1822,381 @@ export const permanentlyDeletePortalContent = createServerFn({ method: "POST" })
       );
     }
     return { deleted: true };
+  });
+
+// ---------------------------------------------------------------------------
+// Assignments
+// ---------------------------------------------------------------------------
+
+export const listStudentAssignments = createServerFn({ method: "GET" })
+  .middleware([requireSupabaseAuth])
+  .handler(async ({ context }) => {
+    const profile = await requireActiveProfile(context as PortalContext);
+    const [assignmentsResult, submissionsResult] = await Promise.all([
+      context.supabase
+        .from("assignments")
+        .select(
+          "id, module_id, title, instructions, due_at, max_marks, created_at, modules!inner(title)",
+        )
+        .eq("is_published", true)
+        .is("deleted_at", null)
+        .order("created_at", { ascending: false }),
+      context.supabase
+        .from("assignment_submissions")
+        .select(
+          "assignment_id, text_answer, file_name, status, marks, feedback, submitted_at, updated_at",
+        )
+        .eq("student_id", context.userId),
+    ]);
+    if (assignmentsResult.error || submissionsResult.error) {
+      throw new Error("Assignments could not be loaded.");
+    }
+    const visibleAssignmentIds = new Set((assignmentsResult.data ?? []).map((row) => row.id));
+    const submissions = new Map(
+      (submissionsResult.data ?? [])
+        .filter((row) => visibleAssignmentIds.has(row.assignment_id))
+        .map((row) => [row.assignment_id, row]),
+    );
+    return {
+      profile,
+      assignments: (assignmentsResult.data ?? []).map((row) => ({
+        ...row,
+        my_submission: submissions.get(row.id) ?? null,
+      })),
+    };
+  });
+
+export const submitAssignment = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .validator(
+    (input: {
+      assignmentId: string;
+      textAnswer: string;
+      file: { name: string; path: string } | null;
+    }) => {
+      if (!input.assignmentId) throw new Error("Assignment is required.");
+      const text = (input.textAnswer ?? "").trim();
+      if (!text && !input.file) {
+        throw new Error("Add written work or attach a file before submitting.");
+      }
+      if (text.length > 10000) throw new Error("Written work must be 10,000 characters or fewer.");
+      if (input.file && input.file.name.length > 180) {
+        throw new Error("File name is too long.");
+      }
+      if (input.file && !input.file.path) {
+        throw new Error("The attached file could not be verified.");
+      }
+      return { ...input, textAnswer: text };
+    },
+  )
+  .handler(async ({ data, context }) => {
+    await requireActiveProfile(context as PortalContext);
+    const { data: assignment, error } = await context.supabase
+      .from("assignments")
+      .select("id, module_id, is_published, deleted_at")
+      .eq("id", data.assignmentId)
+      .maybeSingle();
+    if (error || !assignment || !assignment.is_published || assignment.deleted_at) {
+      throw new Error("This assignment is not available.");
+    }
+    const { data: access } = await context.supabase
+      .from("student_modules")
+      .select("module_id")
+      .eq("student_id", context.userId)
+      .eq("module_id", assignment.module_id)
+      .maybeSingle();
+    if (!access) {
+      throw new Error("This assignment is outside your assigned courses.");
+    }
+    if (data.file) {
+      if (!data.file.path.startsWith(`${context.userId}/`)) {
+        throw new Error("The attached file could not be verified.");
+      }
+      const fileName = data.file.path.split("/").at(-1) ?? "";
+      const dir = data.file.path.split("/").slice(0, -1).join("/");
+      const { data: listed, error: listError } = await context.supabase.storage
+        .from(ASSIGNMENT_BUCKET)
+        .list(dir, { search: fileName, limit: 1 });
+      if (listError || !listed?.some((entry) => entry.name === fileName)) {
+        throw new Error("The attached file could not be verified.");
+      }
+    }
+    const { data: existing } = await context.supabase
+      .from("assignment_submissions")
+      .select("id, status")
+      .eq("assignment_id", data.assignmentId)
+      .eq("student_id", context.userId)
+      .maybeSingle();
+    if (existing && existing.status !== "submitted") {
+      throw new Error("This submission has already been reviewed and can no longer be changed.");
+    }
+    const now = new Date().toISOString();
+    const row = {
+      assignment_id: data.assignmentId,
+      student_id: context.userId,
+      text_answer: data.textAnswer,
+      file_path: data.file?.path ?? null,
+      file_name: data.file?.name ?? "",
+      submitted_at: now,
+    };
+    if (existing) {
+      const { data: updated, error: saveError } = await context.supabase
+        .from("assignment_submissions")
+        .update(row)
+        .eq("id", existing.id)
+        .eq("status", "submitted")
+        .select("id")
+        .maybeSingle();
+      if (saveError || !updated) {
+        throw new Error("Your submission could not be saved. Refresh and try again.");
+      }
+    } else {
+      const { error: saveError } = await context.supabase
+        .from("assignment_submissions")
+        .insert(row);
+      if (saveError) throw new Error("Your submission could not be saved.");
+    }
+    return { saved: true };
+  });
+
+export const saveAssignment = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .validator((input: AssignmentInput) => {
+    if (!input.moduleId) throw new Error("Choose a module for this assignment.");
+    const title = (input.title ?? "").trim();
+    if (!title || title.length > 200) throw new Error("Title must be 1–200 characters.");
+    if ((input.instructions ?? "").length > 5000) {
+      throw new Error("Instructions must be 5,000 characters or fewer.");
+    }
+    const dueAt =
+      input.dueAt && Number.isFinite(Date.parse(input.dueAt))
+        ? new Date(input.dueAt).toISOString()
+        : null;
+    const maxMarks =
+      input.maxMarks === null || input.maxMarks === undefined ? null : Number(input.maxMarks);
+    if (maxMarks !== null && (!Number.isFinite(maxMarks) || maxMarks < 0 || maxMarks > 9999)) {
+      throw new Error("Maximum marks must be a number between 0 and 9999.");
+    }
+    return {
+      ...input,
+      title,
+      instructions: (input.instructions ?? "").trim(),
+      dueAt,
+      maxMarks,
+    };
+  })
+  .handler(async ({ data, context }) => {
+    await requireAdministrator(context.userId, context.supabase as PortalDb);
+    const { data: module, error: moduleError } = await context.supabase
+      .from("modules")
+      .select("id")
+      .eq("id", data.moduleId)
+      .maybeSingle();
+    if (moduleError || !module) {
+      throw new Error("The selected module no longer exists. Refresh and try again.");
+    }
+    const row = {
+      module_id: data.moduleId,
+      title: data.title,
+      instructions: data.instructions,
+      due_at: data.dueAt,
+      max_marks: data.maxMarks,
+      is_published: data.isPublished,
+      updated_at: new Date().toISOString(),
+    };
+    const query = data.id
+      ? context.supabase.from("assignments").update(row).eq("id", data.id)
+      : context.supabase.from("assignments").insert(row).select("id").single();
+    const { error } = await query;
+    if (error) throw new Error("The assignment could not be saved.");
+    return { saved: true };
+  });
+
+export const deleteAssignment = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .validator((input: { assignmentId: string }) => {
+    if (!input.assignmentId) throw new Error("Choose an assignment to remove.");
+    return input;
+  })
+  .handler(async ({ data, context }) => {
+    await requireAdministrator(context.userId, context.supabase as PortalDb);
+    const { data: existingSubmissions, error: lookupError } = await context.supabase
+      .from("assignment_submissions")
+      .select("id")
+      .eq("assignment_id", data.assignmentId)
+      .limit(1);
+    if (lookupError) {
+      throw new Error("The assignment could not be checked before removing.");
+    }
+    if (existingSubmissions?.length) {
+      throw new Error(
+        "This assignment already has student submissions. Unpublish it instead of removing it.",
+      );
+    }
+    const { data: deleted, error } = await context.supabase
+      .from("assignments")
+      .update({ deleted_at: new Date().toISOString() })
+      .eq("id", data.assignmentId)
+      .is("deleted_at", null)
+      .select("id")
+      .maybeSingle();
+    if (error || !deleted) throw new Error("The assignment could not be removed.");
+    return { deleted: true };
+  });
+
+export const listAdminAssignments = createServerFn({ method: "GET" })
+  .middleware([requireSupabaseAuth])
+  .handler(async ({ context }) => {
+    await requireAdministrator(context.userId, context.supabase as PortalDb);
+    const [assignmentsResult, submissionsResult, modulesResult] = await Promise.all([
+      context.supabase
+        .from("assignments")
+        .select(
+          "id, module_id, title, instructions, due_at, max_marks, is_published, deleted_at, created_at",
+        )
+        .is("deleted_at", null)
+        .order("created_at", { ascending: false }),
+      context.supabase.from("assignment_submissions").select("assignment_id, status"),
+      context.supabase.from("modules").select("id, title").order("position"),
+    ]);
+    if (assignmentsResult.error || submissionsResult.error || modulesResult.error) {
+      throw new Error("Assignments could not be loaded.");
+    }
+    const visibleAssignmentIds = new Set((assignmentsResult.data ?? []).map((row) => row.id));
+    const counts = new Map<string, { total: number; reviewed: number }>();
+    for (const row of submissionsResult.data ?? []) {
+      if (!visibleAssignmentIds.has(row.assignment_id)) continue;
+      const entry = counts.get(row.assignment_id) ?? { total: 0, reviewed: 0 };
+      entry.total += 1;
+      if (row.status !== "submitted") entry.reviewed += 1;
+      counts.set(row.assignment_id, entry);
+    }
+    return {
+      modules: modulesResult.data ?? [],
+      assignments: (assignmentsResult.data ?? []).map((row) => ({
+        ...row,
+        submission_count: counts.get(row.id)?.total ?? 0,
+        reviewed_count: counts.get(row.id)?.reviewed ?? 0,
+      })),
+    };
+  });
+
+export const listAssignmentSubmissions = createServerFn({ method: "GET" })
+  .middleware([requireSupabaseAuth])
+  .validator((input: { assignmentId: string }) => {
+    if (!input.assignmentId) throw new Error("Choose an assignment.");
+    return input;
+  })
+  .handler(async ({ data, context }) => {
+    await requireAdministrator(context.userId, context.supabase as PortalDb);
+    const [assignmentResult, submissionsResult] = await Promise.all([
+      context.supabase
+        .from("assignments")
+        .select("id, module_id, title, instructions, due_at, max_marks, is_published")
+        .eq("id", data.assignmentId)
+        .maybeSingle(),
+      context.supabase
+        .from("assignment_submissions")
+        .select(
+          "id, assignment_id, student_id, text_answer, file_path, file_name, status, marks, feedback, submitted_at, updated_at, profiles(full_name, student_id)",
+        )
+        .eq("assignment_id", data.assignmentId)
+        .order("submitted_at"),
+    ]);
+    if (assignmentResult.error || !assignmentResult.data || submissionsResult.error) {
+      throw new Error("Submissions could not be loaded.");
+    }
+    return { assignment: assignmentResult.data, submissions: submissionsResult.data ?? [] };
+  });
+
+export const reviewAssignmentSubmission = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .validator(
+    (input: {
+      submissionId: string;
+      status: "marked" | "returned";
+      marks: number | null;
+      feedback: string;
+    }) => {
+      if (!input.submissionId) throw new Error("Submission is required.");
+      if (input.status !== "marked" && input.status !== "returned") {
+        throw new Error("Choose a review outcome.");
+      }
+      const marks =
+        input.marks === null || input.marks === undefined ? null : Number(input.marks);
+      if (marks !== null && (!Number.isFinite(marks) || marks < 0 || marks > 9999)) {
+        throw new Error("Marks must be a number between 0 and 9999.");
+      }
+      return { ...input, marks, feedback: (input.feedback ?? "").trim().slice(0, 2000) };
+    },
+  )
+  .handler(async ({ data, context }) => {
+    await requireAdministrator(context.userId, context.supabase as PortalDb);
+    const { data: submission, error: lookupError } = await context.supabase
+      .from("assignment_submissions")
+      .select("id, assignment_id, status")
+      .eq("id", data.submissionId)
+      .maybeSingle();
+    if (lookupError || !submission) {
+      throw new Error("This submission no longer exists.");
+    }
+    if (submission.status === "marked" || submission.status === "returned") {
+      throw new Error("This submission has already been reviewed.");
+    }
+    if (data.status === "marked" && data.marks === null) {
+      const { data: assignment } = await context.supabase
+        .from("assignments")
+        .select("max_marks")
+        .eq("id", submission.assignment_id)
+        .maybeSingle();
+      if (assignment?.max_marks !== null && assignment?.max_marks !== undefined) {
+        throw new Error("Enter marks for this marked submission.");
+      }
+    }
+    const { data: updated, error } = await context.supabase
+      .from("assignment_submissions")
+      .update({
+        status: data.status,
+        marks: data.status === "marked" ? data.marks : null,
+        feedback: data.feedback,
+        reviewed_at: new Date().toISOString(),
+        reviewed_by: context.userId,
+      })
+      .eq("id", data.submissionId)
+      .eq("status", "submitted")
+      .select("id")
+      .maybeSingle();
+    if (error || !updated) {
+      throw new Error("The review could not be saved. Refresh and try again.");
+    }
+    return { saved: true };
+  });
+
+export const getAssignmentSubmissionFile = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .validator((input: { submissionId: string }) => {
+    if (!input.submissionId) throw new Error("Choose a submission.");
+    return input;
+  })
+  .handler(async ({ data, context }) => {
+    await requireAdministrator(context.userId, context.supabase as PortalDb);
+    const { data: submission, error } = await context.supabase
+      .from("assignment_submissions")
+      .select("id, file_path, file_name")
+      .eq("id", data.submissionId)
+      .maybeSingle();
+    if (error || !submission || !submission.file_path) {
+      throw new Error("This submission has no attached file.");
+    }
+    const { data: signed, error: signingError } = await context.supabase.storage
+      .from(ASSIGNMENT_BUCKET)
+      .createSignedUrl(submission.file_path, 60 * 60);
+    if (signingError || !signed) {
+      throw new Error("A temporary file link could not be created.");
+    }
+    return {
+      url: signed.signedUrl,
+      fileName: submission.file_name,
+      expiresInSeconds: 60 * 60,
+    };
   });

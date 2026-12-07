@@ -1,8 +1,6 @@
 export type Json = string | number | boolean | null | { [key: string]: Json | undefined } | Json[];
 
 export type Database = {
-  // Allows to automatically instantiate createClient with right options
-  // instead of createClient<Database, { PostgrestVersion: 'XX' }>(URL, KEY)
   __InternalSupabase: {
     PostgrestVersion: "14.18";
   };
@@ -49,6 +47,123 @@ export type Database = {
             columns: ["student_id"];
             isOneToOne: false;
             referencedRelation: "profiles";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      assignment_submissions: {
+        Row: {
+          assignment_id: string;
+          feedback: string;
+          file_name: string;
+          file_path: string | null;
+          id: string;
+          marks: number | null;
+          reviewed_at: string | null;
+          reviewed_by: string | null;
+          status: Database["public"]["Enums"]["submission_review_status"];
+          student_id: string;
+          submitted_at: string;
+          text_answer: string;
+          updated_at: string;
+        };
+        Insert: {
+          assignment_id: string;
+          feedback?: string;
+          file_name?: string;
+          file_path?: string | null;
+          id?: string;
+          marks?: number | null;
+          reviewed_at?: string | null;
+          reviewed_by?: string | null;
+          status?: Database["public"]["Enums"]["submission_review_status"];
+          student_id: string;
+          submitted_at?: string;
+          text_answer?: string;
+          updated_at?: string;
+        };
+        Update: {
+          assignment_id?: string;
+          feedback?: string;
+          file_name?: string;
+          file_path?: string | null;
+          id?: string;
+          marks?: number | null;
+          reviewed_at?: string | null;
+          reviewed_by?: string | null;
+          status?: Database["public"]["Enums"]["submission_review_status"];
+          student_id?: string;
+          submitted_at?: string;
+          text_answer?: string;
+          updated_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "assignment_submissions_assignment_id_fkey";
+            columns: ["assignment_id"];
+            isOneToOne: false;
+            referencedRelation: "assignments";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "assignment_submissions_reviewed_by_fkey";
+            columns: ["reviewed_by"];
+            isOneToOne: false;
+            referencedRelation: "profiles";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "assignment_submissions_student_id_fkey";
+            columns: ["student_id"];
+            isOneToOne: false;
+            referencedRelation: "profiles";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      assignments: {
+        Row: {
+          created_at: string;
+          deleted_at: string | null;
+          due_at: string | null;
+          id: string;
+          instructions: string;
+          is_published: boolean;
+          max_marks: number | null;
+          module_id: string;
+          title: string;
+          updated_at: string;
+        };
+        Insert: {
+          created_at?: string;
+          deleted_at?: string | null;
+          due_at?: string | null;
+          id?: string;
+          instructions?: string;
+          is_published?: boolean;
+          max_marks?: number | null;
+          module_id: string;
+          title: string;
+          updated_at?: string;
+        };
+        Update: {
+          created_at?: string;
+          deleted_at?: string | null;
+          due_at?: string | null;
+          id?: string;
+          instructions?: string;
+          is_published?: boolean;
+          max_marks?: number | null;
+          module_id?: string;
+          title?: string;
+          updated_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "assignments_module_id_fkey";
+            columns: ["module_id"];
+            isOneToOne: false;
+            referencedRelation: "modules";
             referencedColumns: ["id"];
           },
         ];
@@ -465,6 +580,7 @@ export type Database = {
       learning_status: "not_started" | "in_progress" | "completed";
       registration_payment_plan: "once_off" | "monthly";
       registration_status: "draft" | "pending" | "approved" | "rejected";
+      submission_review_status: "submitted" | "returned" | "marked";
     };
     CompositeTypes: {
       [_ in never]: never;
@@ -591,6 +707,7 @@ export const Constants = {
       learning_status: ["not_started", "in_progress", "completed"],
       registration_payment_plan: ["once_off", "monthly"],
       registration_status: ["draft", "pending", "approved", "rejected"],
+      submission_review_status: ["submitted", "returned", "marked"],
     },
   },
 } as const;
