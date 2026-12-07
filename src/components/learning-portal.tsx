@@ -3422,7 +3422,7 @@ function AdminWorkspace({
                         .toLowerCase()
                         .includes(search.toLowerCase()),
                     ) && <p className="empty-search">No module folders match “{search}”.</p>}
-                                    </div>
+                  </div>
                 </>
               )}
             </div>
