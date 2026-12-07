@@ -1529,7 +1529,8 @@ function ModuleWorkspace({
           <BookOpen aria-hidden="true" />
         </div>
       </div>
-      <div className="materials-toolbar">
+     
+            <div className="materials-toolbar">
         <div className="materials-tabs" aria-label="Filter course materials">
           {categories.map((category) => (
             <button
@@ -1552,10 +1553,18 @@ function ModuleWorkspace({
           />
         </label>
       </div>
+
+            {/* ✅ FIXED: Assignments block is now OUTSIDE the toolbar */}
+      <div className="mb-10 rounded-xl border bg-white p-6 shadow-sm">
+        <h2 className="mb-4 text-xl font-bold">Assignments</h2>
+        <StudentAssignmentsPanel moduleId={module.id} />
+      </div>
+
       <div className="module-explorer without-folder-nav">
         <div className="module-library">
           {selectedFolder ? (
             <nav className="module-breadcrumbs" aria-label="Folder path">
+              {/* ... */}
               <span className="module-breadcrumb-label">You are here:</span>
               <button
                 type="button"

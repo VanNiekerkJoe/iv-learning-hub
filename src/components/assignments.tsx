@@ -43,7 +43,7 @@ function isOverdue(dueAt: string | null, submitted: boolean) {
 
 /* ------------------------------ Student side ------------------------------ */
 
-export function StudentAssignmentsPanel() {
+export function StudentAssignmentsPanel({ moduleId }: { moduleId?: string }) {
   const [data, setData] = useState<Awaited<ReturnType<typeof listStudentAssignments>> | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
   const [savingId, setSavingId] = useState<string | null>(null);
@@ -52,12 +52,16 @@ export function StudentAssignmentsPanel() {
   useEffect(() => { void load(); }, []);
 
   if (!data) return <p className="py-8 text-center text-muted-foreground">Loading assignments…</p>;
-  if (data.assignments.length === 0)
+   const visibleAssignments = moduleId 
+    ? data.assignments.filter(a => a.module_id === moduleId) 
+    : data.assignments;
+
+  if (visibleAssignments.length === 0)
     return <p className="py-8 text-center text-muted-foreground">No assignments have been published for your modules yet.</p>;
 
   return (
     <div className="space-y-4">
-      {data.assignments.map((assignment) => {
+         {visibleAssignments.map((assignment) => {
         const badge = statusLabel(assignment);
         const overdue = isOverdue(assignment.due_at, !!assignment.my_submission);
         const open = openId === assignment.id;
