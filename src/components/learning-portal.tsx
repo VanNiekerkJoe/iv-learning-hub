@@ -1,5 +1,3 @@
-import { StudentAssignmentsPanel, AdminAssignmentsPanel } from "./assignments";
-
 import {
   useCallback,
   useEffect,
@@ -18,6 +16,7 @@ import {
   Check,
   ChevronRight,
   CircleHelp,
+  ClipboardList,
   Clock3,
   Eye,
   EyeOff,
@@ -74,6 +73,7 @@ import {
 } from "@/lib/learning-domain";
 import { AnimatedNumber, Presence } from "@/components/motion";
 import { RegistrationExperience } from "@/components/registration-form";
+import { AdminAssignments, StudentAssignments } from "@/components/assignments";
 import {
   AdminSkeleton,
   CommandPalette,
@@ -128,11 +128,18 @@ type LoginDetails = {
   temporaryPassword: string;
   loginPath: string;
 };
-type AdminTab = "overview" | "registrations" | "assignments" | "content" | "students" | "settings";
+type AdminTab = "overview" | "registrations" | "content" | "assignments" | "students" | "settings";
 type StudentFilter = "all" | "attention" | "awaiting" | "inactive" | "admins";
 type RegistrationFilter = "all" | "pending" | "approved" | "rejected";
 
-const ADMIN_TABS: AdminTab[] = ["overview", "registrations", "assignments", "content", "students", "settings"];
+const ADMIN_TABS: AdminTab[] = [
+  "overview",
+  "registrations",
+  "content",
+  "assignments",
+  "students",
+  "settings",
+];
 
 function adminTabFromHash(): AdminTab {
   if (typeof window === "undefined") return "overview";
@@ -1366,6 +1373,7 @@ function StudentDashboard({
           })}
         </div>
       )}
+      <StudentAssignments />
       <section className="learning-summary">
         <div>
           <span className="summary-icon">
@@ -1529,8 +1537,7 @@ function ModuleWorkspace({
           <BookOpen aria-hidden="true" />
         </div>
       </div>
-     
-            <div className="materials-toolbar">
+      <div className="materials-toolbar">
         <div className="materials-tabs" aria-label="Filter course materials">
           {categories.map((category) => (
             <button
@@ -1553,18 +1560,10 @@ function ModuleWorkspace({
           />
         </label>
       </div>
-
-            {/* ✅ FIXED: Assignments block is now OUTSIDE the toolbar */}
-      <div className="mb-10 rounded-xl border bg-white p-6 shadow-sm">
-        <h2 className="mb-4 text-xl font-bold">Assignments</h2>
-        <StudentAssignmentsPanel moduleId={module.id} />
-      </div>
-
       <div className="module-explorer without-folder-nav">
         <div className="module-library">
           {selectedFolder ? (
             <nav className="module-breadcrumbs" aria-label="Folder path">
-              {/* ... */}
               <span className="module-breadcrumb-label">You are here:</span>
               <button
                 type="button"
@@ -1789,6 +1788,7 @@ function ModuleWorkspace({
           ) : null}
         </div>
       </div>
+      <StudentAssignments moduleId={module.id} />
       <p className="protection-note">
         <ShieldCheck aria-hidden="true" /> This content is for your personal learning. Please don’t
         share or redistribute it.
@@ -2278,6 +2278,15 @@ function AdminWorkspace({
         icon: <BookOpen />,
         keywords: "modules folders files",
         run: () => goToTab("content"),
+      },
+      {
+        id: "go-assignments",
+        group: "Go to",
+        label: "Assignments",
+        hint: "Create assignments and view submissions",
+        icon: <ClipboardList />,
+        keywords: "submissions marks homework",
+        run: () => goToTab("assignments"),
       },
       {
         id: "go-students",
@@ -2901,11 +2910,11 @@ function AdminWorkspace({
           <p className="eyebrow">ADMINISTRATION</p>
           <nav aria-label="Administration">
             {(
-                            [
+              [
                 ["overview", LayoutDashboard, "Overview"],
                 ["registrations", FileText, "Registrations"],
-                ["assignments", FileText, "Assignments"], // <-- ADD THIS
                 ["content", BookOpen, "Course content"],
+                ["assignments", ClipboardList, "Assignments"],
                 ["students", Users, "Students"],
                 ["settings", Settings, "Settings"],
               ] as const
@@ -2951,18 +2960,18 @@ function AdminWorkspace({
         <div className="admin-topline">
           <div>
             <p className="eyebrow">IV CONSULTING · ADMIN</p>
-                      <h1>
+            <h1>
               {tab === "overview"
                 ? "Overview"
                 : tab === "content"
                   ? (contentFolder?.title ?? "Course content")
-                  : tab === "registrations"
+                  : tab === "assignments"
+                    ? "Assignments"
+                    : tab === "registrations"
                     ? "Student registrations"
-                    : tab === "assignments"
-                      ? "Assignments"
-                      : tab === "students"
-                        ? "People & access"
-                        : "Settings"}
+                    : tab === "students"
+                      ? "People & access"
+                      : "Settings"}
             </h1>
           </div>
           <div className="admin-topline-actions">
@@ -3044,7 +3053,7 @@ function AdminWorkspace({
             </p>
           )}
         </Presence>
-               <div className="admin-tab-panel" key={tab}>
+        <div className="admin-tab-panel" key={tab}>
           {!error && !data ? null : tab === "overview" ? (
             <div className="admin-overview">
               <section className="admin-welcome-band" aria-label="Administration overview">
@@ -3435,9 +3444,7 @@ function AdminWorkspace({
                 </>
               )}
             </div>
-          ) : tab === "assignments" ? (
-            <AdminAssignmentsPanel />
-          ) : tab === "registrations" ? (
+                  ) : tab === "registrations" ? (
             <div className="admin-table-card registration-admin-card">
               <div className="table-toolbar">
                 <div>
@@ -3694,6 +3701,8 @@ function AdminWorkspace({
                 )}
               </div>
             </div>
+          ) : tab === "assignments" ? (
+            <AdminAssignments modules={data?.modules ?? []} preview={preview} />
           ) : tab === "settings" ? (
             <SettingsPanel
               account={toSettingsAccount(profile)}

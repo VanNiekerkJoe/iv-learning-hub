@@ -1,419 +1,977 @@
-import { useEffect, useRef, useState } from "react";
-import { toast } from "sonner";
-
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Textarea } from "@/components/ui/textarea";
-import { supabase } from "@/integrations/supabase/client";
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import {
+  Check,
+  ChevronDown,
+  Clock3,
+  Download,
+  FileText,
+  LoaderCircle,
+  Pencil,
+  Plus,
+  Trash2,
+  Upload,
+  X,
+} from "lucide-react";
+
+import {
+  beginAssignmentSubmission,
+  completeAssignmentSubmission,
   deleteAssignment,
-  getAssignmentSubmissionFile,
+  getSubmissionDownloadUrl,
+  gradeSubmission,
   listAdminAssignments,
-  listAssignmentSubmissions,
-  listStudentAssignments,
-  reviewAssignmentSubmission,
+  listMyAssignments,
   saveAssignment,
-  submitAssignment,
-  type AssignmentInput,
-} from "@/lib/portal.functions";
+} from "@/lib/assignments.functions";
+import {
+  ASSIGNMENT_ACCEPT,
+  ASSIGNMENT_BUCKET,
+  formatFileSize,
+  fromDateTimeLocal,
+  submissionState,
+  toDateTimeLocal,
+  validateAssignmentFile,
+  type SubmissionState,
+} from "@/lib/assignments-domain";
+import { supabase } from "@/integrations/supabase/client";
 
-const BLUE = "#00AEEF";
-const RED = "#D4202A";
-const ORANGE = "#F5A31A";
+type MyData = Awaited<ReturnType<typeof listMyAssignments>>;
+type MyAssignment = MyData["assignments"][number];
+type MySubmission = MyData["submissions"][number];
+type AdminData = Awaited<ReturnType<typeof listAdminAssignments>>;
+type AdminAssignment = AdminData["assignments"][number];
+type AdminSubmission = AdminAssignment["submissions"][number];
+type ModuleOption = { id: string; title: string };
 
-type StudentAssignmentRow = Awaited<
-  ReturnType<typeof listStudentAssignments>
->["assignments"][number];
-type AdminAssignmentRow = Awaited<
-  ReturnType<typeof listAdminAssignments>
->["assignments"][number];
-
-function statusLabel(assignment: StudentAssignmentRow) {
-  const sub = assignment.my_submission;
-  if (!sub) return { text: "Not submitted", color: ORANGE };
-  if (sub.status === "marked") return { text: `Marked${sub.marks != null ? ` · ${sub.marks}/${assignment.max_marks ?? "?"}` : ""}`, color: BLUE };
-  if (sub.status === "returned") return { text: "Returned for changes", color: RED };
-  return { text: "Submitted", color: BLUE };
+function messageFrom(error: unknown) {
+  return error instanceof Error ? error.message : "Something went wrong. Please try again.";
 }
 
-function isOverdue(dueAt: string | null, submitted: boolean) {
-  return !submitted && !!dueAt && Date.parse(dueAt) < Date.now();
+function formatWhen(iso: string | null) {
+  if (!iso) return "No deadline";
+  return new Date(iso).toLocaleString("en-ZA", { dateStyle: "medium", timeStyle: "short" });
 }
 
-/* ------------------------------ Student side ------------------------------ */
-
-export function StudentAssignmentsPanel({ moduleId }: { moduleId?: string }) {
-  const [data, setData] = useState<Awaited<ReturnType<typeof listStudentAssignments>> | null>(null);
-  const [openId, setOpenId] = useState<string | null>(null);
-  const [savingId, setSavingId] = useState<string | null>(null);
-
-  const load = () => listStudentAssignments().then(setData).catch((e) => toast.error(e.message));
-  useEffect(() => { void load(); }, []);
-
-  if (!data) return <p className="py-8 text-center text-muted-foreground">Loading assignments…</p>;
-   const visibleAssignments = moduleId 
-    ? data.assignments.filter(a => a.module_id === moduleId) 
-    : data.assignments;
-
-  if (visibleAssignments.length === 0)
-    return <p className="py-8 text-center text-muted-foreground">No assignments have been published for your modules yet.</p>;
-
-  return (
-    <div className="space-y-4">
-         {visibleAssignments.map((assignment) => {
-        const badge = statusLabel(assignment);
-        const overdue = isOverdue(assignment.due_at, !!assignment.my_submission);
-        const open = openId === assignment.id;
-        return (
-          <div key={assignment.id} className="rounded-lg border bg-white p-4 shadow-sm">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h3 className="font-bold">{assignment.title}</h3>
-                <p className="text-sm text-muted-foreground">{assignment.modules?.title}</p>
-              </div>
-              <div className="flex items-center gap-3">
-                <span className="rounded-full px-3 py-1 text-xs font-semibold text-white" style={{ backgroundColor: badge.color }}>
-                  {badge.text}
-                </span>
-                <Button size="sm" style={{ backgroundColor: BLUE }} onClick={() => setOpenId(open ? null : assignment.id)}>
-                  {open ? "Close" : assignment.my_submission ? "View / update" : "Open"}
-                </Button>
-              </div>
-            </div>
-            {assignment.due_at && (
-              <p className={`mt-2 text-sm ${overdue ? "font-semibold" : "text-muted-foreground"}`} style={overdue ? { color: RED } : undefined}>
-                Due: {new Date(assignment.due_at).toLocaleString()}{overdue ? " — overdue" : ""}
-                {assignment.max_marks != null ? ` · Max ${assignment.max_marks} marks` : ""}
-              </p>
-            )}
-            {open && (
-              <AssignmentSubmissionForm
-                assignment={assignment}
-                busy={savingId === assignment.id}
-                onSubmit={async (textAnswer, file) => {
-                  setSavingId(assignment.id);
-                  try {
-                    let uploaded: { name: string; path: string } | null = null;
-                    if (file) {
-                      const path = `${data.profile.id}/${assignment.id}/${crypto.randomUUID()}-${file.name.replace(/[^\w.\-]+/g, "_")}`;
-                      const { error } = await supabase.storage
-                        .from("iv-assignment-submissions")
-                        .upload(path, file, { upsert: true });
-                      if (error) throw new Error("Your file could not be uploaded.");
-                      uploaded = { name: file.name, path };
-                    }
-                    await submitAssignment({ data: { assignmentId: assignment.id, textAnswer, file: uploaded } });
-                    toast.success("Assignment submitted.");
-                    setOpenId(null);
-                    await load();
-                  } catch (error) {
-                    toast.error(error instanceof Error ? error.message : "Submission failed.");
-                  } finally {
-                    setSavingId(null);
-                  }
-                }}
-              />
-            )}
-          </div>
-        );
-      })}
-    </div>
-  );
+async function downloadSubmission(submissionId: string) {
+  const { url } = await getSubmissionDownloadUrl({ data: { submissionId } });
+  const link = document.createElement("a");
+  link.href = url;
+  link.rel = "noopener";
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
 }
 
-function AssignmentSubmissionForm({
+const STATE_LABEL: Record<SubmissionState, string> = {
+  not_submitted: "Not submitted",
+  submitted: "Submitted",
+  late: "Submitted late",
+  graded: "Marked",
+  overdue: "Overdue",
+};
+
+const STATE_CLASS: Record<SubmissionState, string> = {
+  not_submitted: "not_started",
+  submitted: "in_progress",
+  late: "in_progress",
+  graded: "completed",
+  overdue: "overdue",
+};
+
+function StatePill({ state }: { state: SubmissionState }) {
+  return <span className={`status-pill ${STATE_CLASS[state]}`}>{STATE_LABEL[state]}</span>;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Student                                                                    */
+/* -------------------------------------------------------------------------- */
+
+function SubmitForm({
   assignment,
-  busy,
-  onSubmit,
+  submission,
+  onDone,
 }: {
-  assignment: StudentAssignmentRow;
-  busy: boolean;
-  onSubmit: (textAnswer: string, file: File | null) => Promise<void>;
+  assignment: MyAssignment;
+  submission: MySubmission | undefined;
+  onDone: (message: string) => void;
 }) {
-  const existing = assignment.my_submission;
-  const [text, setText] = useState(existing?.text_answer ?? "");
   const [file, setFile] = useState<File | null>(null);
-  const locked = existing?.status === "marked";
+  const [comment, setComment] = useState(submission?.comment ?? "");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const closed =
+    Boolean(assignment.due_at) &&
+    Date.parse(assignment.due_at as string) < Date.now() &&
+    !assignment.allow_late;
+
+  function pick(next: File | null) {
+    setError("");
+    setFile(null);
+    if (!next) return;
+    try {
+      validateAssignmentFile({ name: next.name, type: next.type, size: next.size });
+      setFile(next);
+    } catch (caught) {
+      setError(messageFrom(caught));
+    }
+  }
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!file) {
+      setError("Choose the file you want to hand in.");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      const upload = await beginAssignmentSubmission({
+        data: {
+          assignmentId: assignment.id,
+          file: { name: file.name, type: file.type, size: file.size },
+        },
+      });
+      const { error: uploadError } = await supabase.storage
+        .from(ASSIGNMENT_BUCKET)
+        .uploadToSignedUrl(upload.path, upload.token, file, {
+          contentType: file.type || undefined,
+        });
+      if (uploadError) {
+        throw new Error("Your file could not be uploaded. Check your connection and try again.");
+      }
+      const result = await completeAssignmentSubmission({
+        data: {
+          assignmentId: assignment.id,
+          path: upload.path,
+          fileName: file.name,
+          comment,
+        },
+      });
+      setFile(null);
+      onDone(
+        result.isLate
+          ? "Your assignment was submitted after the deadline."
+          : "Your assignment was submitted.",
+      );
+    } catch (caught) {
+      setError(messageFrom(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (submission?.graded_at) return null;
+  if (closed) {
+    return <p className="form-hint">The deadline has passed and late submissions are closed.</p>;
+  }
 
   return (
-    <div className="mt-4 space-y-3 border-t pt-4">
-      {assignment.instructions && (
-        <div className="rounded-md bg-muted p-3 text-sm whitespace-pre-wrap">{assignment.instructions}</div>
+    <form className="admin-form assignment-form" onSubmit={(event) => void submit(event)}>
+      <label htmlFor={`assignment-file-${assignment.id}`}>
+        {submission ? "Replace your submission" : "Upload your work"}
+      </label>
+      <input
+        id={`assignment-file-${assignment.id}`}
+        className="file-input"
+        type="file"
+        accept={ASSIGNMENT_ACCEPT}
+        onChange={(event) => pick(event.currentTarget.files?.[0] ?? null)}
+        disabled={busy}
+      />
+      <p className="form-hint">
+        PDF, Word, PowerPoint, Excel, text, CSV, ZIP, JPG or PNG. Up to 25 MB.
+      </p>
+      <label htmlFor={`assignment-comment-${assignment.id}`}>
+        Note to your administrator <span>(optional)</span>
+      </label>
+      <textarea
+        id={`assignment-comment-${assignment.id}`}
+        className="portal-input form-textarea"
+        rows={2}
+        maxLength={1000}
+        value={comment}
+        onChange={(event) => setComment(event.target.value)}
+        disabled={busy}
+      />
+      {error && (
+        <p className="inline-error" role="alert">
+          {error}
+        </p>
       )}
-      {locked ? (
-        <div className="space-y-2 text-sm">
-          <p className="font-semibold" style={{ color: BLUE }}>Your submission</p>
-          {existing.file_name && <p>Attached file: {existing.file_name}</p>}
-          {existing.text_answer && <p className="whitespace-pre-wrap">{existing.text_answer}</p>}
-          {existing.feedback && (
-            <div className="rounded-md border p-3">
-              <p className="font-semibold">Feedback from your facilitator</p>
-              <p className="whitespace-pre-wrap">{existing.feedback}</p>
-            </div>
+      <div className="form-actions">
+        <button className="brand-button" type="submit" disabled={busy || !file}>
+          {busy ? (
+            <LoaderCircle className="spin" aria-hidden="true" />
+          ) : (
+            <Upload aria-hidden="true" />
           )}
-        </div>
-      ) : (
-        <>
-          <div className="space-y-1">
-            <Label htmlFor={`answer-${assignment.id}`}>Your written answer</Label>
-            <Textarea id={`answer-${assignment.id}`} rows={6} value={text} onChange={(e) => setText(e.target.value)}
-              placeholder="Type your answer here, or attach a file below (or both)." />
-          </div>
-          <div className="space-y-1">
-            <Label htmlFor={`file-${assignment.id}`}>Attach a file (PDF, Word, images — max 25 MB)</Label>
-            <Input id={`file-${assignment.id}`} type="file" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
-            {existing?.file_name && !file && <p className="text-sm text-muted-foreground">Currently attached: {existing.file_name}</p>}
-          </div>
-          <Button disabled={busy} style={{ backgroundColor: BLUE }} onClick={() => void onSubmit(text, file)}>
-            {busy ? "Submitting…" : existing ? "Update submission" : "Submit assignment"}
-          </Button>
-          {existing?.status === "returned" && existing.feedback && (
-            <div className="rounded-md border p-3 text-sm">
-              <p className="font-semibold" style={{ color: RED }}>Returned for changes</p>
-              <p className="whitespace-pre-wrap">{existing.feedback}</p>
-            </div>
-          )}
-        </>
-      )}
-    </div>
-  );
-}
-
-/* ------------------------------- Admin side ------------------------------- */
-
-export function AdminAssignmentsPanel() {
-  const [data, setData] = useState<Awaited<ReturnType<typeof listAdminAssignments>> | null>(null);
-  const [editing, setEditing] = useState<Partial<AssignmentInput> | null>(null);
-  const [viewingId, setViewingId] = useState<string | null>(null);
-
-  const load = () => listAdminAssignments().then(setData).catch((e) => toast.error(e.message));
-  useEffect(() => { void load(); }, []);
-
-  if (!data) return <p className="py-8 text-center text-muted-foreground">Loading…</p>;
-
-  return (
-    <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <h2 className="text-xl font-bold">Assignments</h2>
-        <Button style={{ backgroundColor: BLUE }} onClick={() =>
-          setEditing({ moduleId: data.modules[0]?.id ?? "", title: "", instructions: "", dueAt: null, maxMarks: null, isPublished: false })
-        }>
-          + Create assignment
-        </Button>
+          {busy ? "Uploading…" : submission ? "Resubmit" : "Submit assignment"}
+        </button>
       </div>
-
-      {editing && (
-        <AssignmentForm
-          modules={data.modules}
-          initial={editing}
-          onCancel={() => setEditing(null)}
-          onSaved={() => { setEditing(null); void load(); }}
-        />
-      )}
-
-      {data.assignments.length === 0 ? (
-        <p className="text-muted-foreground">No assignments yet. Click “Create assignment” to set the first one.</p>
-      ) : (
-        <div className="overflow-hidden rounded-lg border">
-          {data.assignments.map((assignment) => (
-            <div key={assignment.id} className="flex flex-wrap items-center justify-between gap-2 border-b p-4 last:border-b-0">
-              <div>
-                <p className="font-semibold">{assignment.title}</p>
-                <p className="text-sm text-muted-foreground">
-                  {data.modules.find((m) => m.id === assignment.module_id)?.title ?? "Unknown module"}
-                  {assignment.due_at ? ` · Due ${new Date(assignment.due_at).toLocaleString()}` : ""}
-                  {!assignment.is_published ? " · Draft (hidden from students)" : ""}
-                </p>
-              </div>
-              <div className="flex items-center gap-2">
-                <Button size="sm" variant="outline" onClick={() => setViewingId(viewingId === assignment.id ? null : assignment.id)}>
-                  Submissions ({assignment.submission_count})
-                </Button>
-                <Button size="sm" variant="outline" onClick={() =>
-                  setEditing({ id: assignment.id, moduleId: assignment.module_id, title: assignment.title,
-                    instructions: assignment.instructions, dueAt: assignment.due_at, maxMarks: assignment.max_marks,
-                    isPublished: assignment.is_published })
-                }>
-                  Edit
-                </Button>
-                <Button size="sm" variant="destructive" onClick={() => {
-                  if (window.confirm(`Remove '${assignment.title}'? Students will no longer see it and its submissions will be deleted.`)) {
-                    deleteAssignment({ data: { assignmentId: assignment.id } })
-                      .then(() => { toast.success("Assignment removed."); void load(); })
-                      .catch((e) => toast.error(e.message));
-                  }
-                }}>
-                  Delete
-                </Button>
-              </div>
-              {viewingId === assignment.id && <SubmissionsList assignmentId={assignment.id} />}
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
+    </form>
   );
 }
+
+/**
+ * Lists the signed-in student's assignments with a submit form. Pass moduleId to show only one
+ * module's assignments. Renders nothing when there are none, or if assignments are not set up yet.
+ */
+export function StudentAssignments({ moduleId }: { moduleId?: string }) {
+  const [data, setData] = useState<MyData | null>(null);
+  const [notice, setNotice] = useState("");
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [downloadError, setDownloadError] = useState("");
+
+  const load = useCallback(async () => {
+    try {
+      setData(await listMyAssignments());
+    } catch (caught) {
+      console.warn("Assignments could not be loaded", caught);
+      setData(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const modulesById = useMemo(
+    () => new Map((data?.modules ?? []).map((module) => [module.id, module.title])),
+    [data],
+  );
+  const submissionsByAssignment = useMemo(
+    () => new Map((data?.submissions ?? []).map((row) => [row.assignment_id, row])),
+    [data],
+  );
+  const assignments = (data?.assignments ?? []).filter(
+    (assignment) => !moduleId || assignment.module_id === moduleId,
+  );
+  if (assignments.length === 0) return null;
+
+  const outstanding = assignments.filter(
+    (assignment) => !submissionsByAssignment.has(assignment.id),
+  ).length;
+
+  return (
+    <section className="assignments-section" aria-labelledby="assignments-title">
+      <div className="assignments-heading">
+        <div>
+          <p className="eyebrow">ASSIGNMENTS</p>
+          <h2 id="assignments-title">
+            {moduleId ? "Assignments for this module" : "Your assignments"}
+          </h2>
+        </div>
+        <span className="status-pill not_started">
+          {outstanding === 0 ? "All handed in" : `${outstanding} to submit`}
+        </span>
+      </div>
+      {notice && (
+        <p className="admin-notice" role="status">
+          {notice}
+          <button type="button" aria-label="Dismiss" onClick={() => setNotice("")}>
+            <X aria-hidden="true" />
+          </button>
+        </p>
+      )}
+      {downloadError && (
+        <p className="inline-error" role="alert">
+          {downloadError}
+        </p>
+      )}
+      <div className="assignment-list">
+        {assignments.map((assignment) => {
+          const submission = submissionsByAssignment.get(assignment.id);
+          const state = submissionState(assignment, submission);
+          const open = openId === assignment.id;
+          return (
+            <article className="assignment-card" key={assignment.id}>
+              <button
+                className="assignment-card-head"
+                type="button"
+                aria-expanded={open}
+                onClick={() => setOpenId(open ? null : assignment.id)}
+              >
+                <span className="assignment-card-title">
+                  <strong>{assignment.title}</strong>
+                  <small>
+                    {modulesById.get(assignment.module_id) ?? "Module"} ·{" "}
+                    <Clock3 aria-hidden="true" /> Due {formatWhen(assignment.due_at)}
+                  </small>
+                </span>
+                <StatePill state={state} />
+                <ChevronDown className={open ? "open" : ""} aria-hidden="true" />
+              </button>
+              {open && (
+                <div className="assignment-card-body">
+                  {assignment.description && (
+                    <p className="assignment-instructions">{assignment.description}</p>
+                  )}
+                  {assignment.max_mark !== null && (
+                    <p className="form-hint">Total marks: {assignment.max_mark}</p>
+                  )}
+                  {submission && (
+                    <div className="file-summary">
+                      <FileText aria-hidden="true" />
+                      <span>
+                        {submission.file_name} · {formatFileSize(submission.file_size)} · sent{" "}
+                        {formatWhen(submission.submitted_at)}
+                      </span>
+                      <button
+                        className="text-button"
+                        type="button"
+                        onClick={() =>
+                          void downloadSubmission(submission.id).catch((caught) =>
+                            setDownloadError(messageFrom(caught)),
+                          )
+                        }
+                      >
+                        <Download aria-hidden="true" /> Download
+                      </button>
+                    </div>
+                  )}
+                  {submission?.graded_at && (
+                    <div className="assignment-result">
+                      <strong>
+                        Mark:{" "}
+                        {submission.mark === null
+                          ? "Feedback only"
+                          : assignment.max_mark !== null
+                            ? `${submission.mark} / ${assignment.max_mark}`
+                            : submission.mark}
+                      </strong>
+                      {submission.feedback && <p>{submission.feedback}</p>}
+                    </div>
+                  )}
+                  <SubmitForm
+                    assignment={assignment}
+                    submission={submission}
+                    onDone={(message) => {
+                      setNotice(message);
+                      void load();
+                    }}
+                  />
+                </div>
+              )}
+            </article>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* Administrator                                                              */
+/* -------------------------------------------------------------------------- */
 
 function AssignmentForm({
   modules,
-  initial,
-  onCancel,
+  assignment,
+  onClose,
   onSaved,
 }: {
-  modules: { id: string; title: string }[];
-  initial: Partial<AssignmentInput>;
-  onCancel: () => void;
-  onSaved: () => void;
+  modules: ModuleOption[];
+  assignment: AdminAssignment | null;
+  onClose: () => void;
+  onSaved: (message: string) => void;
 }) {
-  const [form, setForm] = useState<AssignmentInput>({
-    id: initial.id,
-    moduleId: initial.moduleId ?? modules[0]?.id ?? "",
-    title: initial.title ?? "",
-    instructions: initial.instructions ?? "",
-    dueAt: initial.dueAt ?? null,
-    maxMarks: initial.maxMarks ?? null,
-    isPublished: initial.isPublished ?? false,
-  });
+  const [moduleId, setModuleId] = useState(assignment?.module_id ?? modules[0]?.id ?? "");
+  const [title, setTitle] = useState(assignment?.title ?? "");
+  const [description, setDescription] = useState(assignment?.description ?? "");
+  const [dueAt, setDueAt] = useState(toDateTimeLocal(assignment?.due_at ?? null));
+  const [allowLate, setAllowLate] = useState(assignment?.allow_late ?? true);
+  const [maxMark, setMaxMark] = useState(assignment?.max_mark?.toString() ?? "");
+  const [publish, setPublish] = useState(assignment?.is_published ?? true);
   const [busy, setBusy] = useState(false);
-
-  return (
-    <div className="space-y-3 rounded-lg border p-4">
-      <div className="grid gap-3 sm:grid-cols-2">
-        <div className="space-y-1">
-          <Label>Module</Label>
-          <select className="h-9 w-full rounded-md border bg-transparent px-2" value={form.moduleId}
-            onChange={(e) => setForm({ ...form, moduleId: e.target.value })}>
-            {modules.map((m) => <option key={m.id} value={m.id}>{m.title}</option>)}
-          </select>
-        </div>
-        <div className="space-y-1">
-          <Label>Title</Label>
-          <Input value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} placeholder="e.g. Module 2 written test" />
-        </div>
-        <div className="space-y-1">
-          <Label>Due date (optional)</Label>
-          <Input type="datetime-local" value={form.dueAt ? form.dueAt.slice(0, 16) : ""}
-            onChange={(e) => setForm({ ...form, dueAt: e.target.value ? new Date(e.target.value).toISOString() : null })} />
-        </div>
-        <div className="space-y-1">
-          <Label>Maximum marks (optional)</Label>
-          <Input type="number" min={0} value={form.maxMarks ?? ""} onChange={(e) =>
-            setForm({ ...form, maxMarks: e.target.value === "" ? null : Number(e.target.value) })} />
-        </div>
-      </div>
-      <div className="space-y-1">
-        <Label>Instructions for students</Label>
-        <Textarea rows={4} value={form.instructions} onChange={(e) => setForm({ ...form, instructions: e.target.value })} />
-      </div>
-      <label className="flex items-center gap-2 text-sm">
-        <input type="checkbox" checked={form.isPublished} onChange={(e) => setForm({ ...form, isPublished: e.target.checked })} />
-        Publish — students can see and submit this assignment
-      </label>
-      <div className="flex gap-2">
-        <Button disabled={busy} style={{ backgroundColor: BLUE }} onClick={() => {
-          setBusy(true);
-          saveAssignment({ data: form })
-            .then(() => { toast.success("Assignment saved."); onSaved(); })
-            .catch((e) => toast.error(e.message))
-            .finally(() => setBusy(false));
-        }}>
-          {busy ? "Saving…" : "Save assignment"}
-        </Button>
-        <Button variant="outline" onClick={onCancel}>Cancel</Button>
-      </div>
-    </div>
-  );
-}
-
-function SubmissionsList({ assignmentId }: { assignmentId: string }) {
-  const [detail, setDetail] = useState<Awaited<ReturnType<typeof listAssignmentSubmissions>> | null>(null);
   const [error, setError] = useState("");
 
-  useEffect(() => {
-    listAssignmentSubmissions({ data: { assignmentId } }).then(setDetail).catch((e) => setError(e.message));
-  }, [assignmentId]);
-
-  if (error) return <p className="w-full text-sm" style={{ color: RED }}>{error}</p>;
-  if (!detail) return <p className="w-full text-sm text-muted-foreground">Loading submissions…</p>;
-  if (detail.submissions.length === 0)
-    return <p className="w-full text-sm text-muted-foreground">No submissions yet.</p>;
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      await saveAssignment({
+        data: {
+          ...(assignment ? { id: assignment.id } : {}),
+          moduleId,
+          title,
+          description,
+          dueAt: fromDateTimeLocal(dueAt),
+          allowLate,
+          maxMark: maxMark.trim() ? Number(maxMark) : null,
+          publish,
+        },
+      });
+      onSaved(
+        assignment
+          ? "Assignment updated."
+          : publish
+            ? "Assignment published."
+            : "Assignment saved as a draft.",
+      );
+    } catch (caught) {
+      setError(messageFrom(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   return (
-    <div className="w-full space-y-3 border-t pt-3">
-      {detail.submissions.map((submission) => (
-        <div key={submission.id} className="rounded-md border p-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <p className="font-semibold">{submission.profiles?.full_name} ({submission.profiles?.student_id})</p>
-            <p className="text-sm text-muted-foreground">
-              {new Date(submission.submitted_at).toLocaleString()} · {submission.status}
-            </p>
+    <div className="viewer-backdrop">
+      <section
+        className="content-form-card"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="assignment-form-title"
+      >
+        <header className="viewer-header">
+          <div>
+            <p className="eyebrow">{assignment ? "EDIT ASSIGNMENT" : "NEW ASSIGNMENT"}</p>
+            <h2 id="assignment-form-title">
+              {assignment ? "Update assignment" : "Create an assignment"}
+            </h2>
           </div>
-          {submission.text_answer && <p className="mt-2 whitespace-pre-wrap text-sm">{submission.text_answer}</p>}
-          {submission.file_path && (
-            <button className="mt-2 text-sm font-semibold underline" style={{ color: BLUE }}
-              onClick={() =>
-                getAssignmentSubmissionFile({ data: { submissionId: submission.id } })
-                  .then((r) => window.open(r.url, "_blank", "noopener"))
-                  .catch((e) => toast.error(e.message))
-              }>
-              Download attached file ({submission.file_name})
+          <button
+            className="icon-button"
+            type="button"
+            onClick={onClose}
+            aria-label="Close"
+            disabled={busy}
+          >
+            <X aria-hidden="true" />
+          </button>
+        </header>
+        <form className="admin-form" onSubmit={(event) => void submit(event)}>
+          <label htmlFor="assignment-module">Learning module</label>
+          <select
+            id="assignment-module"
+            className="portal-input"
+            value={moduleId}
+            onChange={(event) => setModuleId(event.target.value)}
+            required
+          >
+            {modules.map((module) => (
+              <option key={module.id} value={module.id}>
+                {module.title}
+              </option>
+            ))}
+          </select>
+          <label htmlFor="assignment-title">Title</label>
+          <input
+            id="assignment-title"
+            className="portal-input"
+            value={title}
+            onChange={(event) => setTitle(event.target.value)}
+            maxLength={180}
+            required
+          />
+          <label htmlFor="assignment-description">
+            Instructions <span>(optional)</span>
+          </label>
+          <textarea
+            id="assignment-description"
+            className="portal-input form-textarea"
+            rows={5}
+            maxLength={4000}
+            value={description}
+            onChange={(event) => setDescription(event.target.value)}
+          />
+          <label htmlFor="assignment-due">
+            Deadline <span>(optional)</span>
+          </label>
+          <input
+            id="assignment-due"
+            className="portal-input"
+            type="datetime-local"
+            value={dueAt}
+            onChange={(event) => setDueAt(event.target.value)}
+          />
+          <label htmlFor="assignment-marks">
+            Total marks <span>(optional)</span>
+          </label>
+          <input
+            id="assignment-marks"
+            className="portal-input"
+            type="number"
+            min="1"
+            step="any"
+            value={maxMark}
+            onChange={(event) => setMaxMark(event.target.value)}
+          />
+          <label className="checkbox-label">
+            <input
+              type="checkbox"
+              checked={allowLate}
+              onChange={(event) => setAllowLate(event.target.checked)}
+            />{" "}
+            Accept late submissions (they are flagged as late)
+          </label>
+          <label className="checkbox-label">
+            <input
+              type="checkbox"
+              checked={publish}
+              onChange={(event) => setPublish(event.target.checked)}
+            />{" "}
+            Publish now — students in this module can see it
+          </label>
+          {error && (
+            <p className="inline-error" role="alert">
+              {error}
+            </p>
+          )}
+          <div className="form-actions">
+            <button className="outline-button" type="button" onClick={onClose} disabled={busy}>
+              Cancel
             </button>
-          )}
-          {submission.status === "marked" && submission.marks != null && (
-            <p className="mt-2 text-sm font-semibold">Marked: {submission.marks}/{detail.assignment.max_marks ?? "?"}</p>
-          )}
-          {submission.feedback && (
-            <p className="mt-1 text-sm whitespace-pre-wrap text-muted-foreground">Feedback: {submission.feedback}</p>
-          )}
-          <ReviewForm submissionId={submission.id} disabled={submission.status !== "submitted"} />
-        </div>
-      ))}
+            <button className="brand-button" type="submit" disabled={busy}>
+              {busy ? (
+                <LoaderCircle className="spin" aria-hidden="true" />
+              ) : (
+                <Check aria-hidden="true" />
+              )}
+              {busy ? "Saving…" : "Save assignment"}
+            </button>
+          </div>
+        </form>
+      </section>
     </div>
   );
 }
 
-function ReviewForm({ submissionId, disabled }: { submissionId: string; disabled: boolean }) {
-  const [marks, setMarks] = useState<string>("");
-  const [feedback, setFeedback] = useState("");
+function GradeDialog({
+  assignment,
+  submission,
+  onClose,
+  onSaved,
+}: {
+  assignment: AdminAssignment;
+  submission: AdminSubmission;
+  onClose: () => void;
+  onSaved: (message: string) => void;
+}) {
+  const [mark, setMark] = useState(submission.mark?.toString() ?? "");
+  const [feedback, setFeedback] = useState(submission.feedback);
   const [busy, setBusy] = useState(false);
-  const [open, setOpen] = useState(false);
+  const [error, setError] = useState("");
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      const result = await gradeSubmission({
+        data: {
+          submissionId: submission.id,
+          mark: mark.trim() ? Number(mark) : null,
+          feedback,
+        },
+      });
+      onSaved(result.reopened ? "Submission reopened for resubmission." : "Mark saved.");
+    } catch (caught) {
+      setError(messageFrom(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   return (
-    <div className="mt-3 space-y-2 border-t pt-2">
-      {!open ? (
-        <Button size="sm" variant="outline" onClick={() => setOpen(true)}>
-          {disabled ? "Edit review" : "Review / mark"}
-        </Button>
-      ) : (
-        <>
-          <div className="grid gap-2 sm:grid-cols-2">
-            <Input type="number" min={0} placeholder="Marks" value={marks} onChange={(e) => setMarks(e.target.value)} />
-            <Input placeholder="Feedback for the student" value={feedback} onChange={(e) => setFeedback(e.target.value)} />
+    <div className="viewer-backdrop">
+      <section
+        className="content-form-card"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="grade-title"
+      >
+        <header className="viewer-header">
+          <div>
+            <p className="eyebrow">{assignment.title.toUpperCase()}</p>
+            <h2 id="grade-title">Mark {submission.student_name}</h2>
           </div>
-          <div className="flex gap-2">
-            <Button size="sm" disabled={busy} style={{ backgroundColor: BLUE }} onClick={() => {
-              setBusy(true);
-              reviewAssignmentSubmission({ data: { submissionId, status: "marked", marks: marks === "" ? null : Number(marks), feedback } })
-                .then(() => toast.success("Submission marked."))
-                .catch((e) => toast.error(e.message))
-                .finally(() => setBusy(false));
-            }}>
-              Mark
-            </Button>
-            <Button size="sm" variant="outline" disabled={busy} onClick={() => {
-              setBusy(true);
-              reviewAssignmentSubmission({ data: { submissionId, status: "returned", marks: null, feedback } })
-                .then(() => toast.success("Returned to student for changes."))
-                .catch((e) => toast.error(e.message))
-                .finally(() => setBusy(false));
-            }}>
-              Return for changes
-            </Button>
-            <Button size="sm" variant="ghost" onClick={() => setOpen(false)}>Cancel</Button>
+          <button
+            className="icon-button"
+            type="button"
+            onClick={onClose}
+            aria-label="Close"
+            disabled={busy}
+          >
+            <X aria-hidden="true" />
+          </button>
+        </header>
+        <form className="admin-form" onSubmit={(event) => void submit(event)}>
+          <label htmlFor="grade-mark">
+            Mark{assignment.max_mark !== null ? ` (out of ${assignment.max_mark})` : ""}
+          </label>
+          <input
+            id="grade-mark"
+            className="portal-input"
+            type="number"
+            min="0"
+            step="any"
+            max={assignment.max_mark ?? undefined}
+            value={mark}
+            onChange={(event) => setMark(event.target.value)}
+          />
+          <label htmlFor="grade-feedback">
+            Feedback <span>(optional)</span>
+          </label>
+          <textarea
+            id="grade-feedback"
+            className="portal-input form-textarea"
+            rows={4}
+            maxLength={2000}
+            value={feedback}
+            onChange={(event) => setFeedback(event.target.value)}
+          />
+          <p className="form-hint">
+            Leave the mark and feedback empty to reopen this submission so the student can resubmit.
+          </p>
+          {error && (
+            <p className="inline-error" role="alert">
+              {error}
+            </p>
+          )}
+          <div className="form-actions">
+            <button className="outline-button" type="button" onClick={onClose} disabled={busy}>
+              Cancel
+            </button>
+            <button className="brand-button" type="submit" disabled={busy}>
+              {busy ? (
+                <LoaderCircle className="spin" aria-hidden="true" />
+              ) : (
+                <Check aria-hidden="true" />
+              )}
+              Save
+            </button>
           </div>
-        </>
+        </form>
+      </section>
+    </div>
+  );
+}
+
+export function AdminAssignments({
+  modules,
+  preview = false,
+}: {
+  modules: ModuleOption[];
+  preview?: boolean;
+}) {
+  const [data, setData] = useState<AdminData | null>(null);
+  const [loading, setLoading] = useState(!preview);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [moduleFilter, setModuleFilter] = useState("all");
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [editing, setEditing] = useState<AdminAssignment | null>(null);
+  const [formOpen, setFormOpen] = useState(false);
+  const [grading, setGrading] = useState<{
+    assignment: AdminAssignment;
+    submission: AdminSubmission;
+  } | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<AdminAssignment | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(async () => {
+    if (preview) return;
+    setLoading(true);
+    setError("");
+    try {
+      setData(await listAdminAssignments());
+    } catch (caught) {
+      setError(messageFrom(caught));
+    } finally {
+      setLoading(false);
+    }
+  }, [preview]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const modulesById = useMemo(
+    () => new Map(modules.map((module) => [module.id, module.title])),
+    [modules],
+  );
+  const visible = (data?.assignments ?? []).filter(
+    (assignment) => moduleFilter === "all" || assignment.module_id === moduleFilter,
+  );
+
+  async function remove(assignment: AdminAssignment) {
+    setBusy(true);
+    try {
+      await deleteAssignment({ data: { id: assignment.id } });
+      setConfirmDelete(null);
+      setNotice("Assignment and its submissions were deleted.");
+      await load();
+    } catch (caught) {
+      setError(messageFrom(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (preview) {
+    return (
+      <section className="empty-state">
+        <h2>Assignments</h2>
+        <p>Assignments are not available in sample preview mode.</p>
+      </section>
+    );
+  }
+
+  return (
+    <div className="admin-assignments">
+      <div className="assignments-toolbar">
+        <select
+          className="portal-input"
+          aria-label="Filter by module"
+          value={moduleFilter}
+          onChange={(event) => setModuleFilter(event.target.value)}
+        >
+          <option value="all">All modules</option>
+          {modules.map((module) => (
+            <option key={module.id} value={module.id}>
+              {module.title}
+            </option>
+          ))}
+        </select>
+        <button
+          className="brand-button"
+          type="button"
+          onClick={() => {
+            setEditing(null);
+            setFormOpen(true);
+          }}
+          disabled={modules.length === 0}
+        >
+          <Plus aria-hidden="true" /> New assignment
+        </button>
+      </div>
+      {notice && (
+        <p className="admin-notice" role="status">
+          {notice}
+          <button type="button" aria-label="Dismiss" onClick={() => setNotice("")}>
+            <X aria-hidden="true" />
+          </button>
+        </p>
+      )}
+      {error && (
+        <div className="admin-error" role="alert">
+          <span>{error}</span>
+          <div className="admin-error-actions">
+            <button type="button" className="text-button" onClick={() => void load()}>
+              Retry loading
+            </button>
+          </div>
+        </div>
+      )}
+      {loading && !data && (
+        <p className="form-hint">
+          <LoaderCircle className="spin" aria-hidden="true" /> Loading assignments…
+        </p>
+      )}
+      {data && visible.length === 0 && (
+        <section className="empty-state compact-empty">
+          <h2>No assignments yet</h2>
+          <p>Create an assignment and students in that module can start submitting their work.</p>
+        </section>
+      )}
+      <div className="assignment-list">
+        {visible.map((assignment) => {
+          const open = openId === assignment.id;
+          const handedIn = assignment.submissions.length;
+          return (
+            <article className="assignment-card" key={assignment.id}>
+              <button
+                className="assignment-card-head"
+                type="button"
+                aria-expanded={open}
+                onClick={() => setOpenId(open ? null : assignment.id)}
+              >
+                <span className="assignment-card-title">
+                  <strong>{assignment.title}</strong>
+                  <small>
+                    {modulesById.get(assignment.module_id) ?? "Module"} · Due{" "}
+                    {formatWhen(assignment.due_at)}
+                  </small>
+                </span>
+                <span
+                  className={`status-pill ${assignment.is_published ? "completed" : "not_started"}`}
+                >
+                  {assignment.is_published ? "Published" : "Draft"}
+                </span>
+                <span className="status-pill in_progress">
+                  {handedIn} of {handedIn + assignment.missing.length} submitted
+                </span>
+                <ChevronDown className={open ? "open" : ""} aria-hidden="true" />
+              </button>
+              {open && (
+                <div className="assignment-card-body">
+                  {assignment.description && (
+                    <p className="assignment-instructions">{assignment.description}</p>
+                  )}
+                  <div className="assignment-actions">
+                    <button
+                      className="outline-button"
+                      type="button"
+                      onClick={() => {
+                        setEditing(assignment);
+                        setFormOpen(true);
+                      }}
+                    >
+                      <Pencil aria-hidden="true" /> Edit
+                    </button>
+                    <button
+                      className="outline-button"
+                      type="button"
+                      onClick={() => setConfirmDelete(assignment)}
+                    >
+                      <Trash2 aria-hidden="true" /> Delete
+                    </button>
+                  </div>
+                  <h3 className="assignment-subheading">Submissions ({handedIn})</h3>
+                  {handedIn === 0 ? (
+                    <p className="form-hint">Nothing has been submitted yet.</p>
+                  ) : (
+                    <ul className="submission-list">
+                      {assignment.submissions.map((submission) => (
+                        <li key={submission.id} className="submission-row">
+                          <div className="submission-who">
+                            <strong>{submission.student_name}</strong>
+                            <small>
+                              {submission.student_number} · {formatWhen(submission.submitted_at)}
+                              {submission.attempt_count > 1
+                                ? ` · attempt ${submission.attempt_count}`
+                                : ""}
+                            </small>
+                            <small>
+                              {submission.file_name} · {formatFileSize(submission.file_size)}
+                            </small>
+                            {submission.comment && (
+                              <small className="submission-comment">“{submission.comment}”</small>
+                            )}
+                          </div>
+                          <StatePill state={submissionState(assignment, submission)} />
+                          <span className="submission-mark">
+                            {submission.graded_at
+                              ? submission.mark === null
+                                ? "Feedback"
+                                : assignment.max_mark !== null
+                                  ? `${submission.mark}/${assignment.max_mark}`
+                                  : submission.mark
+                              : "—"}
+                          </span>
+                          <button
+                            className="outline-button"
+                            type="button"
+                            onClick={() =>
+                              void downloadSubmission(submission.id).catch((caught) =>
+                                setError(messageFrom(caught)),
+                              )
+                            }
+                          >
+                            <Download aria-hidden="true" /> Open
+                          </button>
+                          <button
+                            className="outline-button"
+                            type="button"
+                            onClick={() => setGrading({ assignment, submission })}
+                          >
+                            {submission.graded_at ? "Edit mark" : "Mark"}
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {assignment.missing.length > 0 && (
+                    <>
+                      <h3 className="assignment-subheading">
+                        Not yet submitted ({assignment.missing.length})
+                      </h3>
+                      <ul className="missing-list">
+                        {assignment.missing.map((student) => (
+                          <li key={student.id}>
+                            {student.name} <small>{student.student_number}</small>
+                          </li>
+                        ))}
+                      </ul>
+                    </>
+                  )}
+                </div>
+              )}
+            </article>
+          );
+        })}
+      </div>
+      {formOpen && (
+        <AssignmentForm
+          modules={modules}
+          assignment={editing}
+          onClose={() => setFormOpen(false)}
+          onSaved={(message) => {
+            setFormOpen(false);
+            setNotice(message);
+            void load();
+          }}
+        />
+      )}
+      {grading && (
+        <GradeDialog
+          assignment={grading.assignment}
+          submission={grading.submission}
+          onClose={() => setGrading(null)}
+          onSaved={(message) => {
+            setGrading(null);
+            setNotice(message);
+            void load();
+          }}
+        />
+      )}
+      {confirmDelete && (
+        <div className="viewer-backdrop">
+          <section
+            className="content-form-card"
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="delete-assignment-title"
+          >
+            <header className="viewer-header">
+              <div>
+                <p className="eyebrow">DELETE ASSIGNMENT</p>
+                <h2 id="delete-assignment-title">Delete “{confirmDelete.title}”?</h2>
+              </div>
+            </header>
+            <div className="admin-form">
+              <p>
+                This permanently deletes the assignment and all {confirmDelete.submissions.length}{" "}
+                submitted file(s). This cannot be undone.
+              </p>
+              <div className="form-actions">
+                <button
+                  className="outline-button"
+                  type="button"
+                  onClick={() => setConfirmDelete(null)}
+                  disabled={busy}
+                >
+                  Cancel
+                </button>
+                <button
+                  className="brand-button"
+                  type="button"
+                  onClick={() => void remove(confirmDelete)}
+                  disabled={busy}
+                >
+                  {busy ? (
+                    <LoaderCircle className="spin" aria-hidden="true" />
+                  ) : (
+                    <Trash2 aria-hidden="true" />
+                  )}
+                  Delete permanently
+                </button>
+              </div>
+            </div>
+          </section>
+        </div>
       )}
     </div>
   );
