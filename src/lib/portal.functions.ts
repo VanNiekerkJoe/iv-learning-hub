@@ -1725,7 +1725,14 @@ export const savePortalContent = createServerFn({ method: "POST" })
         .maybeSingle();
       if (error || !updated) throw new Error("This learning item could not be updated.");
     } else {
+      const { data: last } = await context.supabase
+        .from("content_items")
+        .select("position")
+        .eq("module_id", data.moduleId)
+        .order("position", { ascending: false })
+        .limit(1);
       const { error } = await context.supabase.from("content_items").insert({
+        position: (last?.[0]?.position ?? 0) + 1,
         module_id: data.moduleId,
         folder_id: data.folderId ?? null,
         type: data.type,
@@ -2195,4 +2202,86 @@ export const getAssignmentSubmissionFile = createServerFn({ method: "POST" })
       fileName: submission.file_name,
       expiresInSeconds: 60 * 60,
     };
+  });
+const ARRANGE_TABLES = {
+  module: "modules",
+  folder: "content_folders",
+  item: "content_items",
+} as const;
+
+export const reorderPortalEntries = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .validator((input: { kind: keyof typeof ARRANGE_TABLES; ids: string[] }) => {
+    if (
+      !Object.hasOwn(ARRANGE_TABLES, input.kind) ||
+      !Array.isArray(input.ids) ||
+      input.ids.length > 400 ||
+      input.ids.some((id) => typeof id !== "string" || !id)
+    ) {
+      throw new Error("The new order could not be read.");
+    }
+    return input;
+  })
+  .handler(async ({ data, context }) => {
+    await requireAdministrator(context.userId, context.supabase as PortalDb);
+    // Position 0 is reserved for Induction, so everything else starts at 1.
+    const results = await Promise.all(
+      data.ids.map((id, index) =>
+        context.supabase
+          .from(ARRANGE_TABLES[data.kind])
+          .update({ position: index + 1 })
+          .eq("id", id),
+      ),
+    );
+    if (results.some((result) => result.error)) throw new Error("The new order could not be saved.");
+    return { saved: true };
+  });
+
+export const movePortalEntry = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .validator((input: { kind: "folder" | "item"; id: string; folderId: string | null }) => {
+    if (
+      !["folder", "item"].includes(input.kind) ||
+      typeof input.id !== "string" ||
+      (input.folderId !== null && typeof input.folderId !== "string")
+    ) {
+      throw new Error("Choose where to move this.");
+    }
+    return input;
+  })
+  .handler(async ({ data, context }) => {
+    await requireAdministrator(context.userId, context.supabase as PortalDb);
+    const { data: entry } = await context.supabase
+      .from(ARRANGE_TABLES[data.kind])
+      .select("module_id")
+      .eq("id", data.id)
+      .maybeSingle();
+    const { data: folders, error: folderError } = await context.supabase
+      .from("content_folders")
+      .select("id, module_id, parent_folder_id");
+    if (!entry || folderError) throw new Error("This could not be moved. Refresh and try again.");
+    let parent = folders.find((folder) => folder.id === data.folderId);
+    if (data.folderId && parent?.module_id !== entry.module_id) {
+      throw new Error("Choose a folder in the same module.");
+    }
+    // A folder must not end up inside itself or one of its own subfolders.
+    const seen = new Set<string>();
+    while (data.kind === "folder" && parent && !seen.has(parent.id)) {
+      if (parent.id === data.id) throw new Error("A folder cannot be moved inside itself.");
+      seen.add(parent.id);
+      const parentId = parent.parent_folder_id;
+      parent = folders.find((folder) => folder.id === parentId);
+    }
+    const { error } =
+      data.kind === "folder"
+        ? await context.supabase
+            .from("content_folders")
+            .update({ parent_folder_id: data.folderId })
+            .eq("id", data.id)
+        : await context.supabase
+            .from("content_items")
+            .update({ folder_id: data.folderId })
+            .eq("id", data.id);
+    if (error) throw new Error("This could not be moved.");
+    return { saved: true };
   });

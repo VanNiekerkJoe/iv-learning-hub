@@ -662,7 +662,7 @@ function PaymentScreen({
         <Check aria-hidden="true" />
       </span>
       <p className="eyebrow">STEP 2 OF 2 · PAYMENT</p>
-      <h1 id="reg-success-title">You’re registered — now pay and send us your proof</h1>
+      <h1 id="reg-success-title">Almost there — secure your place</h1>
       <p className="reg-success-lead">
         Your application is saved. It will only be reviewed once your payment has been made and your
         proof of payment is uploaded below.

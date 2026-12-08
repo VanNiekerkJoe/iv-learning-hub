@@ -52,6 +52,8 @@ import {
   invitePortalStudent,
   listAdminPortalData,
   listStudentRegistrations,
+  movePortalEntry,
+  reorderPortalEntries,
   permanentlyDeletePortalContent,
   requestPasswordReset,
   resolvePasswordReset,
@@ -2461,6 +2463,91 @@ function AdminWorkspace({
     await refresh();
   }
 
+  async function arrange(change: () => Promise<unknown>, applyPreview: () => void) {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      if (preview) applyPreview();
+      else {
+        await change();
+        await refresh();
+      }
+    } catch (caught) {
+      setError(messageFrom(caught));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function shift(kind: "module" | "folder" | "item", ids: string[], id: string, step: -1 | 1) {
+    const next = [...ids];
+    const from = next.indexOf(id);
+    const to = from + step;
+    if (from < 0 || to < 0 || to >= next.length) return;
+    [next[from], next[to]] = [next[to]!, next[from]!];
+    const key = kind === "module" ? "modules" : kind === "folder" ? "folders" : "items";
+    void arrange(
+      () => reorderPortalEntries({ data: { kind, ids: next } }),
+      () =>
+        setData((current) =>
+          current
+            ? {
+                ...current,
+                [key]: current[key]
+                  .map((entry) =>
+                    next.includes(entry.id)
+                      ? { ...entry, position: next.indexOf(entry.id) + 1 }
+                      : entry,
+                  )
+                  .sort((a, b) => a.position - b.position),
+              }
+            : current,
+        ),
+    );
+  }
+
+  function moveTo(kind: "folder" | "item", id: string, folderId: string | null) {
+    void arrange(
+      () => movePortalEntry({ data: { kind, id, folderId } }),
+      () =>
+        setData((current) =>
+          current
+            ? {
+                ...current,
+                folders: current.folders.map((folder) =>
+                  kind === "folder" && folder.id === id
+                    ? { ...folder, parent_folder_id: folderId }
+                    : folder,
+                ),
+                items: current.items.map((item) =>
+                  kind === "item" && item.id === id ? { ...item, folder_id: folderId } : item,
+                ),
+              }
+            : current,
+        ),
+    );
+  }
+
+  /** Folders in this module that `movingFolderId` (if any) can be moved into. */
+  function destinations(moduleId: string, movingFolderId?: string) {
+    const inModule = (data?.folders ?? []).filter((folder) => folder.module_id === moduleId);
+    const pathOf = (folderId: string) => {
+      const path: typeof inModule = [];
+      let folder = inModule.find((entry) => entry.id === folderId);
+      while (folder && !path.includes(folder)) {
+        path.unshift(folder);
+        const parentId = folder.parent_folder_id;
+        folder = inModule.find((entry) => entry.id === parentId);
+      }
+      return path;
+    };
+    return inModule
+      .map((folder) => ({ id: folder.id, path: pathOf(folder.id) }))
+      .filter(({ path }) => !path.some((entry) => entry.id === movingFolderId))
+      .map(({ id, path }) => ({ id, label: path.map((entry) => entry.title).join(" / ") }));
+  }
+
   async function removeModule(module: AdminModule) {
     if (busy) return;
     if (
@@ -3288,7 +3375,8 @@ function AdminWorkspace({
                           folder.module_id === contentFolder.id &&
                           folder.parent_folder_id === contentSubfolderId,
                       )
-                      .map((folder) => (
+                      .sort((a, b) => a.position - b.position)
+                      .map((folder, index, siblings) => (
                         <article className="course-folder-card" key={folder.id}>
                           <button
                             className="course-folder-main"
@@ -3307,6 +3395,25 @@ function AdminWorkspace({
                               Open folder <ArrowRight aria-hidden="true" />
                             </span>
                           </button>
+                          <div className="arrange-controls">
+                            <OrderButtons
+                              name={folder.title}
+                              horizontal
+                              first={index === 0}
+                              last={index === siblings.length - 1}
+                              disabled={busy}
+                              onShift={(step) =>
+                                shift("folder", siblings.map((entry) => entry.id), folder.id, step)
+                              }
+                            />
+                            <MoveSelect
+                              name={folder.title}
+                              value={folder.parent_folder_id}
+                              options={destinations(folder.module_id, folder.id)}
+                              disabled={busy}
+                              onMove={(target) => moveTo("folder", folder.id, target)}
+                            />
+                          </div>
                           <div className="course-folder-actions">
                             <button
                               className="outline-button"
@@ -3340,6 +3447,9 @@ function AdminWorkspace({
                           item.folder_id === contentSubfolderId,
                       )}
                       modules={[contentFolder]}
+                      destinations={destinations(contentFolder.id)}
+                      onShift={(ids, id, step) => shift("item", ids, id, step)}
+                      onMove={(id, target) => moveTo("item", id, target)}
                       search={search}
                       includeDeleted={includeDeleted}
                       busy={busy}
@@ -3377,6 +3487,9 @@ function AdminWorkspace({
                           .includes(search.toLowerCase()),
                       )
                       .map((module) => {
+                        const orderIds = (data?.modules ?? [])
+                          .filter((entry) => entry.position !== 0)
+                          .map((entry) => entry.id);
                         const items = (data?.items ?? []).filter(
                           (item) => item.module_id === module.id && !item.deleted_at,
                         );
@@ -3411,6 +3524,18 @@ function AdminWorkspace({
                                 Open folder <ArrowRight aria-hidden="true" />
                               </span>
                             </button>
+                            {module.position !== 0 && !search && (
+                              <div className="arrange-controls">
+                                <OrderButtons
+                                  name={module.title}
+                                  horizontal
+                                  first={orderIds[0] === module.id}
+                                  last={orderIds[orderIds.length - 1] === module.id}
+                                  disabled={busy}
+                                  onShift={(step) => shift("module", orderIds, module.id, step)}
+                                />
+                              </div>
+                            )}
                             <div className="course-folder-actions">
                               <button
                                 className="outline-button"
@@ -4329,7 +4454,51 @@ function RegistrationReviewDialog({
             </section>
           ) : null}
 
-                   <section className="registration-review-section">
+          <section className="registration-review-section">
+            <div className="registration-review-heading">
+              <h3>Registration details</h3>
+              <span>As submitted by the student</span>
+            </div>
+            <dl className="registration-details">
+              {(
+                [
+                  ["Full names", registration.full_names],
+                  ["Surname", registration.surname],
+                  ["Email", registration.email],
+                  ["Cell phone", registration.cell_phone],
+                  [registration.south_african_id_number ? "SA ID number" : "Passport number", identity],
+                  ["Passport country", registration.passport_country],
+                  ["Gender", registration.gender],
+                  ["Ethnicity", registration.ethnicity],
+                  ["Home language", registration.home_language],
+                  ["Home address", registration.full_home_address],
+                  ["Province", registration.province],
+                  ["Postal code", registration.postal_code],
+                  ["Passed Grade 12", registration.passed_grade_12 ? "Yes" : "No"],
+                  ["Qualification", registration.qualification_name],
+                  [
+                    "Works at a real estate company",
+                    registration.employed_at_real_estate_company ? "Yes" : "No",
+                  ],
+                  ["Company", registration.real_estate_company],
+                  [
+                    "Payment plan",
+                    registration.payment_plan === "once_off" ? "Once-off" : "Monthly",
+                  ],
+                  ["Declaration accepted", registration.declaration_accepted ? "Yes" : "No"],
+                  ["Signature", registration.signature_name],
+                  ["Signature date", registration.signature_date],
+                ] as const
+              ).map(([label, value]) => (
+                <div key={label}>
+                  <dt>{label}</dt>
+                  <dd>{value || "—"}</dd>
+                </div>
+              ))}
+            </dl>
+          </section>
+
+          <section className="registration-review-section">
             <div className="registration-review-heading">
               <h3>Supporting documents</h3>
               <span>Private links expire after 10 minutes</span>
@@ -4835,7 +5004,13 @@ function ContentAdminList({
   busy,
   onEdit,
   onAction,
+  destinations,
+  onShift,
+  onMove,
 }: {
+  destinations?: { id: string; label: string }[];
+  onShift?: (ids: string[], id: string, step: -1 | 1) => void;
+  onMove?: (id: string, folderId: string | null) => void;
   items: AdminItem[];
   modules: Module[];
   search: string;
@@ -4855,9 +5030,12 @@ function ContentAdminList({
       `${item.title} ${item.description}`.toLowerCase().includes(search.toLowerCase())
     );
   });
+  visibleItems.sort((a, b) => a.position - b.position || a.created_at.localeCompare(b.created_at));
+  // Reordering a filtered list would scramble the hidden entries.
+  const canReorder = !search && !includeDeleted;
   return (
     <div className="content-admin-list">
-      {visibleItems.map((item) => (
+      {visibleItems.map((item, index) => (
         <article className="content-admin-row" key={item.id}>
           <span className={`content-kind-icon ${item.type}`}>{kindIcon(item.type)}</span>
           <div className="content-admin-copy">
@@ -4902,6 +5080,24 @@ function ContentAdminList({
               )
             ) : (
               <>
+                {onShift && canReorder && (
+                  <OrderButtons
+                    name={item.title}
+                    first={index === 0}
+                    last={index === visibleItems.length - 1}
+                    disabled={busy}
+                    onShift={(step) => onShift(visibleItems.map((entry) => entry.id), item.id, step)}
+                  />
+                )}
+                {onMove && destinations && (
+                  <MoveSelect
+                    name={item.title}
+                    value={item.folder_id}
+                    options={destinations}
+                    disabled={busy}
+                    onMove={(target) => onMove(item.id, target)}
+                  />
+                )}
                 <button
                   className="icon-button edit-item"
                   type="button"
@@ -5217,5 +5413,74 @@ function ContentForm({
         </form>
       </section>
     </div>
+  );
+}
+function OrderButtons({
+  name,
+  horizontal = false,
+  first,
+  last,
+  disabled,
+  onShift,
+}: {
+  name: string;
+  horizontal?: boolean;
+  first: boolean;
+  last: boolean;
+  disabled: boolean;
+  onShift: (step: -1 | 1) => void;
+}) {
+  return (
+    <span className="order-buttons">
+      <button
+        className="icon-button"
+        type="button"
+        disabled={disabled || first}
+        onClick={() => onShift(-1)}
+        aria-label={`Move ${name} ${horizontal ? "left" : "up"}`}
+      >
+        {horizontal ? "←" : "↑"}
+      </button>
+      <button
+        className="icon-button"
+        type="button"
+        disabled={disabled || last}
+        onClick={() => onShift(1)}
+        aria-label={`Move ${name} ${horizontal ? "right" : "down"}`}
+      >
+        {horizontal ? "→" : "↓"}
+      </button>
+    </span>
+  );
+}
+
+function MoveSelect({
+  name,
+  value,
+  options,
+  disabled,
+  onMove,
+}: {
+  name: string;
+  value: string | null;
+  options: { id: string; label: string }[];
+  disabled: boolean;
+  onMove: (folderId: string | null) => void;
+}) {
+  return (
+    <select
+      className="move-select"
+      aria-label={`Move ${name} to folder`}
+      value={value ?? ""}
+      disabled={disabled}
+      onChange={(event) => onMove(event.target.value || null)}
+    >
+      <option value="">In: module (top level)</option>
+      {options.map((option) => (
+        <option key={option.id} value={option.id}>
+          In: {option.label}
+        </option>
+      ))}
+    </select>
   );
 }
