@@ -4469,6 +4469,7 @@ function RegistrationReviewDialog({
                   [registration.south_african_id_number ? "SA ID number" : "Passport number", identity],
                   ["Passport country", registration.passport_country],
                   ["Gender", registration.gender],
+                  ["Disability", registration.disability],
                   ["Ethnicity", registration.ethnicity],
                   ["Home language", registration.home_language],
                   ["Home address", registration.full_home_address],
@@ -4481,6 +4482,7 @@ function RegistrationReviewDialog({
                     registration.employed_at_real_estate_company ? "Yes" : "No",
                   ],
                   ["Company", registration.real_estate_company],
+                  ["FFC file", registration.ffc_document_name],
                   [
                     "Payment plan",
                     registration.payment_plan === "once_off" ? "Once-off" : "Monthly",
@@ -4515,6 +4517,15 @@ function RegistrationReviewDialog({
                   registration.education_document_name,
                   registration.documentUrls.education,
                 ],
+                ...(registration.ffc_document_name
+                  ? [
+                      [
+                        "Fidelity Fund Certificate",
+                        registration.ffc_document_name,
+                        registration.documentUrls.ffc,
+                      ],
+                    ]
+                  : []),
               ].map(([label, fileName, url]) => (
                 <a href={url} target="_blank" rel="noreferrer" key={label}>
                   <FileText aria-hidden="true" />

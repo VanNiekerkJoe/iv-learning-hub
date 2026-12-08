@@ -410,6 +410,9 @@ export type Database = {
       };
       student_registrations: {
         Row: {
+          disability: string;
+          ffc_document_name: string | null;
+          ffc_document_path: string | null;
           cell_phone: string;
           created_at: string;
           declaration_accepted: boolean;
@@ -448,6 +451,9 @@ export type Database = {
           updated_at: string;
         };
         Insert: {
+          disability?: string;
+          ffc_document_name?: string | null;
+          ffc_document_path?: string | null;
           cell_phone: string;
           created_at?: string;
           declaration_accepted: boolean;
@@ -486,6 +492,9 @@ export type Database = {
           updated_at?: string;
         };
         Update: {
+          disability?: string;
+          ffc_document_name?: string | null;
+          ffc_document_path?: string | null;
           cell_phone?: string;
           created_at?: string;
           declaration_accepted?: boolean;

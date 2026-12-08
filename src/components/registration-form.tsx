@@ -40,7 +40,7 @@ import { isValidSouthAfricanId, registrationReference } from "@/lib/learning-dom
 import { BANK_DETAILS, hasBankDetails, PAYMENT_PLAN_AMOUNTS } from "@/lib/bank-details";
 
 type StepId = "personal" | "education" | "documents" | "payment";
-type DocumentKey = "identity" | "education";
+type DocumentKey = "identity" | "education" | "ffc";
 type PaymentPlan = "once_off" | "monthly";
 type PaymentSession = {
   registrationId: string;
@@ -70,6 +70,12 @@ const DOCUMENTS: { key: DocumentKey; label: string; hint: string }[] = [
     hint: "Your Grade 12 certificate, or a signed affidavit if you don’t have it yet.",
   },
 ];
+
+const FFC_DOCUMENT: (typeof DOCUMENTS)[number] = {
+  key: "ffc",
+  label: "Fidelity Fund Certificate (FFC)",
+  hint: "A copy of your current FFC.",
+};
 
 const PAYMENT_PROOF = {
   label: "Proof of payment",
@@ -904,11 +910,14 @@ export function RegistrationExperience() {
   const [homeLanguage, setHomeLanguage] = useState("English");
   const [passedGrade12, setPassedGrade12] = useState("");
   const [employed, setEmployed] = useState<"no" | "yes">("no");
+  const [disability, setDisability] = useState("");
+  const requiredDocuments = employed === "yes" ? [FFC_DOCUMENT, ...DOCUMENTS] : DOCUMENTS;
   const [plan, setPlan] = useState<PaymentPlan>("once_off");
-  const [files, setFiles] = useState<Files>({ identity: null, education: null });
+  const [files, setFiles] = useState<Files>({ identity: null, education: null, ffc: null });
   const [fileProblems, setFileProblems] = useState<Record<DocumentKey, string>>({
     identity: "",
     education: "",
+    ffc: "",
   });
   const [complete, setComplete] = useState<Record<StepId, boolean>>({
     personal: false,
@@ -929,11 +938,12 @@ export function RegistrationExperience() {
     if (!form) return;
     setComplete({
       personal: stepIsComplete(form, "personal", files),
-      education: stepIsComplete(form, "education", files),
+      education:
+        stepIsComplete(form, "education", files) && (employed === "no" || Boolean(files.ffc)),
       documents: stepIsComplete(form, "documents", files),
       payment: stepIsComplete(form, "payment", files),
     });
-  }, [files]);
+  }, [files, employed]);
 
   useEffect(() => {
     refreshSteps();
@@ -946,6 +956,7 @@ export function RegistrationExperience() {
     homeLanguage,
     passedGrade12,
     employed,
+    disability,
     plan,
   ]);
 
@@ -1003,7 +1014,7 @@ export function RegistrationExperience() {
 
   function focusFirstProblem(form: HTMLFormElement) {
     const invalidControl = form.querySelector<HTMLElement>("input:invalid, select:invalid");
-    const missingDocument = DOCUMENTS.find((item) => !files[item.key]);
+    const missingDocument = requiredDocuments.find((item) => !files[item.key]);
     const controlTop = invalidControl?.getBoundingClientRect().top ?? Number.POSITIVE_INFINITY;
     const documentCard = missingDocument
       ? document.getElementById(`upload-${missingDocument.key}`)
@@ -1019,7 +1030,7 @@ export function RegistrationExperience() {
     event.preventDefault();
     const form = event.currentTarget;
     setError("");
-    const missingDocuments = DOCUMENTS.filter((item) => !files[item.key]);
+    const missingDocuments = requiredDocuments.filter((item) => !files[item.key]);
     if (missingDocuments.length) {
       setFileProblems((current) => {
         const next = { ...current };
@@ -1056,6 +1067,7 @@ export function RegistrationExperience() {
         passportNumber: identityType === "passport" ? text("passportNumber") : "",
         passportCountry: identityType === "passport" ? text("passportCountry") : "",
         gender,
+        disability: disability === "Yes" ? text("disabilityDetails") : disability,
         ethnicity,
         homeLanguage: homeLanguage === "Other" ? text("otherLanguage") : homeLanguage,
         fullHomeAddress: text("fullHomeAddress"),
@@ -1073,6 +1085,7 @@ export function RegistrationExperience() {
         documents: {
           identity: documentInput(identity),
           education: documentInput(education),
+          ...(employed === "yes" ? { ffc: documentInput(files.ffc as File) } : {}),
         },
         website: text("website"),
       };
@@ -1089,12 +1102,15 @@ export function RegistrationExperience() {
         return;
       }
       setProgress(20);
-      const uploads: [File, (typeof started.uploads)[keyof typeof started.uploads]][] = [
+      const uploads: [File, { path: string; token: string }][] = [
         [identity, started.uploads.identity],
         [education, started.uploads.education],
       ];
+      if (employed === "yes" && started.uploads.ffc) {
+        uploads.push([files.ffc as File, started.uploads.ffc]);
+      }
       for (const [index, [file, upload]] of uploads.entries()) {
-        setStatusText(`Uploading document ${index + 1} of 2…`);
+        setStatusText(`Uploading document ${index + 1} of ${uploads.length}…`);
         const { error: uploadError } = await supabase.storage
           .from("student-registration-documents")
           .uploadToSignedUrl(upload.path, upload.token, file, { contentType: file.type });
@@ -1103,7 +1119,7 @@ export function RegistrationExperience() {
             `${file.name} could not be uploaded securely. Please check your connection and submit again.`,
           );
         }
-        setProgress(20 + Math.round(((index + 1) / 2) * 70));
+        setProgress(20 + Math.round(((index + 1) / uploads.length) * 70));
       }
       setStatusText("Finishing up…");
       await completeStudentRegistration({
@@ -1146,7 +1162,7 @@ export function RegistrationExperience() {
           <p className="eyebrow">QCTO NQF4 · NEW QCTO SYSTEM</p>
           <h1>Student registration</h1>
           <p>
-            Complete four short sections and upload two documents. You’ll get our banking details
+            Complete four short sections and upload your documents. You’ll get our banking details
             and your payment reference as soon as you submit. Our administration team reviews your
             application once your payment is in.
           </p>
@@ -1280,6 +1296,21 @@ export function RegistrationExperience() {
                   onChange={setGender}
                 />
                 <SelectField
+                  label="Do you have a disability?"
+                  name="disability"
+                  options={["No", "Yes", "Rather not say"]}
+                  value={disability}
+                  onChange={setDisability}
+                />
+                {disability === "Yes" && (
+                  <Field
+                    label="Please describe your disability"
+                    name="disabilityDetails"
+                    maxLength={200}
+                    wide
+                  />
+                )}
+                <SelectField
                   label="Ethnicity"
                   name="ethnicity"
                   options={["African", "Coloured", "Indian", "White", "Rather not say"]}
@@ -1357,7 +1388,19 @@ export function RegistrationExperience() {
                   ]}
                 />
                 {employed === "yes" && (
-                  <Field label="Which company do you work for?" name="realEstateCompany" wide />
+                  <>
+                    <Field label="Which company do you work for?" name="realEstateCompany" wide />
+                    <div className="reg-uploads" style={{ gridColumn: "1 / -1" }}>
+                      <UploadCard
+                        id="upload-ffc"
+                        label={FFC_DOCUMENT.label}
+                        hint={FFC_DOCUMENT.hint}
+                        file={files.ffc}
+                        problem={fileProblems.ffc}
+                        onSelect={(file) => chooseFile("ffc", file)}
+                      />
+                    </div>
+                  </>
                 )}
               </div>
             </section>
@@ -1498,7 +1541,7 @@ export function RegistrationExperience() {
             <p className="eyebrow">BEFORE YOU BEGIN</p>
             <h2>Have these ready</h2>
             <ul className="reg-checklist">
-              {DOCUMENTS.map((item) => (
+              {requiredDocuments.map((item) => (
                 <li key={item.key} className={files[item.key] ? "done" : ""}>
                   <span>
                     {files[item.key] ? (

@@ -34,6 +34,7 @@ export type StudentRegistrationInput = {
   passportNumber: string;
   passportCountry: string;
   gender: string;
+  disability: string;
   ethnicity: string;
   homeLanguage: string;
   fullHomeAddress: string;
@@ -51,6 +52,7 @@ export type StudentRegistrationInput = {
   documents: {
     identity: RegistrationDocumentInput;
     education: RegistrationDocumentInput;
+    ffc?: RegistrationDocumentInput;
   };
   website: string;
 };
@@ -145,6 +147,7 @@ function validateStudentRegistration(input: StudentRegistrationInput) {
     passportNumber: passportNumber || "",
     passportCountry: String(input.passportCountry ?? "").trim(),
     gender: cleanRegistrationText(input.gender, "Gender", 50),
+    disability: cleanRegistrationText(input.disability, "Disability", 200),
     ethnicity: cleanRegistrationText(input.ethnicity, "Ethnicity", 50),
     homeLanguage: cleanRegistrationText(input.homeLanguage, "Home language", 100),
     fullHomeAddress: cleanRegistrationText(input.fullHomeAddress, "Full home address", 600),
@@ -162,6 +165,9 @@ function validateStudentRegistration(input: StudentRegistrationInput) {
     documents: {
       identity: validateRegistrationDocument(input.documents?.identity, "ID or passport"),
       education: validateRegistrationDocument(input.documents?.education, "Matric document"),
+      ffc: input.employedAtRealEstateCompany
+        ? validateRegistrationDocument(input.documents?.ffc!, "Fidelity Fund Certificate")
+        : undefined,
     },
   };
 }
@@ -257,6 +263,11 @@ export const beginStudentRegistration = createServerFn({ method: "POST" })
         "education-document",
         data.documents.education.name,
       ),
+      ...(data.documents.ffc
+        ? {
+            ffc: await registrationPath(registrationId, "ffc-document", data.documents.ffc.name),
+          }
+        : {}),
     };
 
     const { error: insertError } = await supabaseAdmin.from("student_registrations").insert({
@@ -269,6 +280,9 @@ export const beginStudentRegistration = createServerFn({ method: "POST" })
       passport_number: data.passportNumber || null,
       passport_country: data.passportCountry || null,
       gender: data.gender,
+      disability: data.disability,
+      ffc_document_path: paths.ffc ?? null,
+      ffc_document_name: data.documents.ffc?.name ?? null,
       ethnicity: data.ethnicity,
       home_language: data.homeLanguage,
       full_home_address: data.fullHomeAddress,
@@ -330,7 +344,7 @@ export const completeStudentRegistration = createServerFn({ method: "POST" })
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const { data: registration, error } = await supabaseAdmin
       .from("student_registrations")
-      .select("id, status, submission_token_hash, id_document_path, education_document_path")
+      .select("id, status, submission_token_hash, id_document_path, education_document_path, ffc_document_path")
       .eq("id", data.registrationId)
       .maybeSingle();
     if (error || !registration || registration.status !== "draft") {
@@ -347,7 +361,11 @@ export const completeStudentRegistration = createServerFn({ method: "POST" })
       .list(data.registrationId, { limit: 10 });
     if (listError) throw new Error("Your uploaded documents could not be verified.");
     const uploadedNames = new Set((uploaded ?? []).map((file) => file.name));
-    const expectedPaths = [registration.id_document_path, registration.education_document_path];
+    const expectedPaths = [
+      registration.id_document_path,
+      registration.education_document_path,
+      ...(registration.ffc_document_path ? [registration.ffc_document_path] : []),
+    ];
     if (expectedPaths.some((path) => !uploadedNames.has(path.split("/").at(-1) ?? ""))) {
       throw new Error("One or more documents did not upload. Please upload all documents again.");
     }
@@ -541,6 +559,11 @@ export const listStudentRegistrations = createServerFn({ method: "GET" })
               ? supabaseAdmin.storage.from(REGISTRATION_BUCKET).createSignedUrl(proofPath, 600)
               : Promise.resolve({ data: null }),
           ] as const);
+          const ffc = registration.ffc_document_path
+            ? await supabaseAdmin.storage
+                .from(REGISTRATION_BUCKET)
+                .createSignedUrl(registration.ffc_document_path, 600)
+            : null;
           return {
             ...registration,
             submission_token_hash: undefined,
@@ -550,6 +573,7 @@ export const listStudentRegistrations = createServerFn({ method: "GET" })
               identity: identity.data?.signedUrl ?? "",
               education: education.data?.signedUrl ?? "",
               payment: payment.data?.signedUrl ?? "",
+              ffc: ffc?.data?.signedUrl ?? "",
             },
           };
         }),
