@@ -1,0 +1,369 @@
+diff --git a/drizzle/migrations/0004_registration_disability_ffc.sql b/drizzle/migrations/0004_registration_disability_ffc.sql
+new file mode 100644
+index 0000000..b415849
+--- /dev/null
++++ b/drizzle/migrations/0004_registration_disability_ffc.sql
+@@ -0,0 +1,4 @@
++ALTER TABLE public.student_registrations
++  ADD COLUMN IF NOT EXISTS disability text NOT NULL DEFAULT '',
++  ADD COLUMN IF NOT EXISTS ffc_document_path text,
++  ADD COLUMN IF NOT EXISTS ffc_document_name text;
+diff --git a/src/components/learning-portal.tsx b/src/components/learning-portal.tsx
+index 65f967b..f12f0f0 100644
+--- a/src/components/learning-portal.tsx
++++ b/src/components/learning-portal.tsx
+@@ -4469,6 +4469,7 @@ function RegistrationReviewDialog({
+                   [registration.south_african_id_number ? "SA ID number" : "Passport number", identity],
+                   ["Passport country", registration.passport_country],
+                   ["Gender", registration.gender],
++                  ["Disability", registration.disability],
+                   ["Ethnicity", registration.ethnicity],
+                   ["Home language", registration.home_language],
+                   ["Home address", registration.full_home_address],
+@@ -4481,6 +4482,7 @@ function RegistrationReviewDialog({
+                     registration.employed_at_real_estate_company ? "Yes" : "No",
+                   ],
+                   ["Company", registration.real_estate_company],
++                  ["FFC file", registration.ffc_document_name],
+                   [
+                     "Payment plan",
+                     registration.payment_plan === "once_off" ? "Once-off" : "Monthly",
+@@ -4515,6 +4517,15 @@ function RegistrationReviewDialog({
+                   registration.education_document_name,
+                   registration.documentUrls.education,
+                 ],
++                ...(registration.ffc_document_name
++                  ? [
++                      [
++                        "Fidelity Fund Certificate",
++                        registration.ffc_document_name,
++                        registration.documentUrls.ffc,
++                      ],
++                    ]
++                  : []),
+               ].map(([label, fileName, url]) => (
+                 <a href={url} target="_blank" rel="noreferrer" key={label}>
+                   <FileText aria-hidden="true" />
+diff --git a/src/components/registration-form.tsx b/src/components/registration-form.tsx
+index c9768a2..517ab46 100644
+--- a/src/components/registration-form.tsx
++++ b/src/components/registration-form.tsx
+@@ -40,7 +40,7 @@ import { isValidSouthAfricanId, registrationReference } from "@/lib/learning-dom
+ import { BANK_DETAILS, hasBankDetails, PAYMENT_PLAN_AMOUNTS } from "@/lib/bank-details";
+ 
+ type StepId = "personal" | "education" | "documents" | "payment";
+-type DocumentKey = "identity" | "education";
++type DocumentKey = "identity" | "education" | "ffc";
+ type PaymentPlan = "once_off" | "monthly";
+ type PaymentSession = {
+   registrationId: string;
+@@ -71,6 +71,12 @@ const DOCUMENTS: { key: DocumentKey; label: string; hint: string }[] = [
+   },
+ ];
+ 
++const FFC_DOCUMENT: (typeof DOCUMENTS)[number] = {
++  key: "ffc",
++  label: "Fidelity Fund Certificate (FFC)",
++  hint: "A copy of your current FFC.",
++};
++
+ const PAYMENT_PROOF = {
+   label: "Proof of payment",
+   hint: "A receipt, transfer confirmation or payment slip.",
+@@ -904,11 +910,14 @@ export function RegistrationExperience() {
+   const [homeLanguage, setHomeLanguage] = useState("English");
+   const [passedGrade12, setPassedGrade12] = useState("");
+   const [employed, setEmployed] = useState<"no" | "yes">("no");
++  const [disability, setDisability] = useState("");
++  const requiredDocuments = employed === "yes" ? [FFC_DOCUMENT, ...DOCUMENTS] : DOCUMENTS;
+   const [plan, setPlan] = useState<PaymentPlan>("once_off");
+-  const [files, setFiles] = useState<Files>({ identity: null, education: null });
++  const [files, setFiles] = useState<Files>({ identity: null, education: null, ffc: null });
+   const [fileProblems, setFileProblems] = useState<Record<DocumentKey, string>>({
+     identity: "",
+     education: "",
++    ffc: "",
+   });
+   const [complete, setComplete] = useState<Record<StepId, boolean>>({
+     personal: false,
+@@ -929,11 +938,12 @@ export function RegistrationExperience() {
+     if (!form) return;
+     setComplete({
+       personal: stepIsComplete(form, "personal", files),
+-      education: stepIsComplete(form, "education", files),
++      education:
++        stepIsComplete(form, "education", files) && (employed === "no" || Boolean(files.ffc)),
+       documents: stepIsComplete(form, "documents", files),
+       payment: stepIsComplete(form, "payment", files),
+     });
+-  }, [files]);
++  }, [files, employed]);
+ 
+   useEffect(() => {
+     refreshSteps();
+@@ -946,6 +956,7 @@ export function RegistrationExperience() {
+     homeLanguage,
+     passedGrade12,
+     employed,
++    disability,
+     plan,
+   ]);
+ 
+@@ -1003,7 +1014,7 @@ export function RegistrationExperience() {
+ 
+   function focusFirstProblem(form: HTMLFormElement) {
+     const invalidControl = form.querySelector<HTMLElement>("input:invalid, select:invalid");
+-    const missingDocument = DOCUMENTS.find((item) => !files[item.key]);
++    const missingDocument = requiredDocuments.find((item) => !files[item.key]);
+     const controlTop = invalidControl?.getBoundingClientRect().top ?? Number.POSITIVE_INFINITY;
+     const documentCard = missingDocument
+       ? document.getElementById(`upload-${missingDocument.key}`)
+@@ -1019,7 +1030,7 @@ export function RegistrationExperience() {
+     event.preventDefault();
+     const form = event.currentTarget;
+     setError("");
+-    const missingDocuments = DOCUMENTS.filter((item) => !files[item.key]);
++    const missingDocuments = requiredDocuments.filter((item) => !files[item.key]);
+     if (missingDocuments.length) {
+       setFileProblems((current) => {
+         const next = { ...current };
+@@ -1056,6 +1067,7 @@ export function RegistrationExperience() {
+         passportNumber: identityType === "passport" ? text("passportNumber") : "",
+         passportCountry: identityType === "passport" ? text("passportCountry") : "",
+         gender,
++        disability: disability === "Yes" ? text("disabilityDetails") : disability,
+         ethnicity,
+         homeLanguage: homeLanguage === "Other" ? text("otherLanguage") : homeLanguage,
+         fullHomeAddress: text("fullHomeAddress"),
+@@ -1073,6 +1085,7 @@ export function RegistrationExperience() {
+         documents: {
+           identity: documentInput(identity),
+           education: documentInput(education),
++          ...(employed === "yes" ? { ffc: documentInput(files.ffc as File) } : {}),
+         },
+         website: text("website"),
+       };
+@@ -1089,12 +1102,15 @@ export function RegistrationExperience() {
+         return;
+       }
+       setProgress(20);
+-      const uploads: [File, (typeof started.uploads)[keyof typeof started.uploads]][] = [
++      const uploads: [File, { path: string; token: string }][] = [
+         [identity, started.uploads.identity],
+         [education, started.uploads.education],
+       ];
++      if (employed === "yes" && started.uploads.ffc) {
++        uploads.push([files.ffc as File, started.uploads.ffc]);
++      }
+       for (const [index, [file, upload]] of uploads.entries()) {
+-        setStatusText(`Uploading document ${index + 1} of 2…`);
++        setStatusText(`Uploading document ${index + 1} of ${uploads.length}…`);
+         const { error: uploadError } = await supabase.storage
+           .from("student-registration-documents")
+           .uploadToSignedUrl(upload.path, upload.token, file, { contentType: file.type });
+@@ -1103,7 +1119,7 @@ export function RegistrationExperience() {
+             `${file.name} could not be uploaded securely. Please check your connection and submit again.`,
+           );
+         }
+-        setProgress(20 + Math.round(((index + 1) / 2) * 70));
++        setProgress(20 + Math.round(((index + 1) / uploads.length) * 70));
+       }
+       setStatusText("Finishing up…");
+       await completeStudentRegistration({
+@@ -1146,7 +1162,7 @@ export function RegistrationExperience() {
+           <p className="eyebrow">QCTO NQF4 · NEW QCTO SYSTEM</p>
+           <h1>Student registration</h1>
+           <p>
+-            Complete four short sections and upload two documents. You’ll get our banking details
++            Complete four short sections and upload your documents. You’ll get our banking details
+             and your payment reference as soon as you submit. Our administration team reviews your
+             application once your payment is in.
+           </p>
+@@ -1279,6 +1295,21 @@ export function RegistrationExperience() {
+                   value={gender}
+                   onChange={setGender}
+                 />
++                <SelectField
++                  label="Do you have a disability?"
++                  name="disability"
++                  options={["No", "Yes", "Rather not say"]}
++                  value={disability}
++                  onChange={setDisability}
++                />
++                {disability === "Yes" && (
++                  <Field
++                    label="Please describe your disability"
++                    name="disabilityDetails"
++                    maxLength={200}
++                    wide
++                  />
++                )}
+                 <SelectField
+                   label="Ethnicity"
+                   name="ethnicity"
+@@ -1357,7 +1388,19 @@ export function RegistrationExperience() {
+                   ]}
+                 />
+                 {employed === "yes" && (
+-                  <Field label="Which company do you work for?" name="realEstateCompany" wide />
++                  <>
++                    <Field label="Which company do you work for?" name="realEstateCompany" wide />
++                    <div className="reg-uploads" style={{ gridColumn: "1 / -1" }}>
++                      <UploadCard
++                        id="upload-ffc"
++                        label={FFC_DOCUMENT.label}
++                        hint={FFC_DOCUMENT.hint}
++                        file={files.ffc}
++                        problem={fileProblems.ffc}
++                        onSelect={(file) => chooseFile("ffc", file)}
++                      />
++                    </div>
++                  </>
+                 )}
+               </div>
+             </section>
+@@ -1498,7 +1541,7 @@ export function RegistrationExperience() {
+             <p className="eyebrow">BEFORE YOU BEGIN</p>
+             <h2>Have these ready</h2>
+             <ul className="reg-checklist">
+-              {DOCUMENTS.map((item) => (
++              {requiredDocuments.map((item) => (
+                 <li key={item.key} className={files[item.key] ? "done" : ""}>
+                   <span>
+                     {files[item.key] ? (
+diff --git a/src/integrations/supabase/types.ts b/src/integrations/supabase/types.ts
+index 2d69fdb..7e1cbbb 100644
+--- a/src/integrations/supabase/types.ts
++++ b/src/integrations/supabase/types.ts
+@@ -410,6 +410,9 @@ export type Database = {
+       };
+       student_registrations: {
+         Row: {
++          disability: string;
++          ffc_document_name: string | null;
++          ffc_document_path: string | null;
+           cell_phone: string;
+           created_at: string;
+           declaration_accepted: boolean;
+@@ -448,6 +451,9 @@ export type Database = {
+           updated_at: string;
+         };
+         Insert: {
++          disability?: string;
++          ffc_document_name?: string | null;
++          ffc_document_path?: string | null;
+           cell_phone: string;
+           created_at?: string;
+           declaration_accepted: boolean;
+@@ -486,6 +492,9 @@ export type Database = {
+           updated_at?: string;
+         };
+         Update: {
++          disability?: string;
++          ffc_document_name?: string | null;
++          ffc_document_path?: string | null;
+           cell_phone?: string;
+           created_at?: string;
+           declaration_accepted?: boolean;
+diff --git a/src/lib/portal.functions.ts b/src/lib/portal.functions.ts
+index 9cd9b3e..2ea8b93 100644
+--- a/src/lib/portal.functions.ts
++++ b/src/lib/portal.functions.ts
+@@ -34,6 +34,7 @@ export type StudentRegistrationInput = {
+   passportNumber: string;
+   passportCountry: string;
+   gender: string;
++  disability: string;
+   ethnicity: string;
+   homeLanguage: string;
+   fullHomeAddress: string;
+@@ -51,6 +52,7 @@ export type StudentRegistrationInput = {
+   documents: {
+     identity: RegistrationDocumentInput;
+     education: RegistrationDocumentInput;
++    ffc?: RegistrationDocumentInput;
+   };
+   website: string;
+ };
+@@ -145,6 +147,7 @@ function validateStudentRegistration(input: StudentRegistrationInput) {
+     passportNumber: passportNumber || "",
+     passportCountry: String(input.passportCountry ?? "").trim(),
+     gender: cleanRegistrationText(input.gender, "Gender", 50),
++    disability: cleanRegistrationText(input.disability, "Disability", 200),
+     ethnicity: cleanRegistrationText(input.ethnicity, "Ethnicity", 50),
+     homeLanguage: cleanRegistrationText(input.homeLanguage, "Home language", 100),
+     fullHomeAddress: cleanRegistrationText(input.fullHomeAddress, "Full home address", 600),
+@@ -162,6 +165,9 @@ function validateStudentRegistration(input: StudentRegistrationInput) {
+     documents: {
+       identity: validateRegistrationDocument(input.documents?.identity, "ID or passport"),
+       education: validateRegistrationDocument(input.documents?.education, "Matric document"),
++      ffc: input.employedAtRealEstateCompany
++        ? validateRegistrationDocument(input.documents?.ffc!, "Fidelity Fund Certificate")
++        : undefined,
+     },
+   };
+ }
+@@ -257,6 +263,11 @@ export const beginStudentRegistration = createServerFn({ method: "POST" })
+         "education-document",
+         data.documents.education.name,
+       ),
++      ...(data.documents.ffc
++        ? {
++            ffc: await registrationPath(registrationId, "ffc-document", data.documents.ffc.name),
++          }
++        : {}),
+     };
+ 
+     const { error: insertError } = await supabaseAdmin.from("student_registrations").insert({
+@@ -269,6 +280,9 @@ export const beginStudentRegistration = createServerFn({ method: "POST" })
+       passport_number: data.passportNumber || null,
+       passport_country: data.passportCountry || null,
+       gender: data.gender,
++      disability: data.disability,
++      ffc_document_path: paths.ffc ?? null,
++      ffc_document_name: data.documents.ffc?.name ?? null,
+       ethnicity: data.ethnicity,
+       home_language: data.homeLanguage,
+       full_home_address: data.fullHomeAddress,
+@@ -330,7 +344,7 @@ export const completeStudentRegistration = createServerFn({ method: "POST" })
+     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+     const { data: registration, error } = await supabaseAdmin
+       .from("student_registrations")
+-      .select("id, status, submission_token_hash, id_document_path, education_document_path")
++      .select("id, status, submission_token_hash, id_document_path, education_document_path, ffc_document_path")
+       .eq("id", data.registrationId)
+       .maybeSingle();
+     if (error || !registration || registration.status !== "draft") {
+@@ -347,7 +361,11 @@ export const completeStudentRegistration = createServerFn({ method: "POST" })
+       .list(data.registrationId, { limit: 10 });
+     if (listError) throw new Error("Your uploaded documents could not be verified.");
+     const uploadedNames = new Set((uploaded ?? []).map((file) => file.name));
+-    const expectedPaths = [registration.id_document_path, registration.education_document_path];
++    const expectedPaths = [
++      registration.id_document_path,
++      registration.education_document_path,
++      ...(registration.ffc_document_path ? [registration.ffc_document_path] : []),
++    ];
+     if (expectedPaths.some((path) => !uploadedNames.has(path.split("/").at(-1) ?? ""))) {
+       throw new Error("One or more documents did not upload. Please upload all documents again.");
+     }
+@@ -541,6 +559,11 @@ export const listStudentRegistrations = createServerFn({ method: "GET" })
+               ? supabaseAdmin.storage.from(REGISTRATION_BUCKET).createSignedUrl(proofPath, 600)
+               : Promise.resolve({ data: null }),
+           ] as const);
++          const ffc = registration.ffc_document_path
++            ? await supabaseAdmin.storage
++                .from(REGISTRATION_BUCKET)
++                .createSignedUrl(registration.ffc_document_path, 600)
++            : null;
+           return {
+             ...registration,
+             submission_token_hash: undefined,
+@@ -550,6 +573,7 @@ export const listStudentRegistrations = createServerFn({ method: "GET" })
+               identity: identity.data?.signedUrl ?? "",
+               education: education.data?.signedUrl ?? "",
+               payment: payment.data?.signedUrl ?? "",
++              ffc: ffc?.data?.signedUrl ?? "",
+             },
+           };
+         }),
